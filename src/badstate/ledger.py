@@ -1,0 +1,166 @@
+"""Read and write the ledger. It is a tree of files in Git, and Git is its history.
+
+systems/<slug>/system.yaml           one system and its atlas
+systems/<slug>/claims/<id>.yaml      one claim and its checks
+systems/<slug>/explain/<id>.yaml     an explanation with references
+systems/<slug>/reviews/*.yaml        readers of formal statements
+systems/<slug>/attempts/<claim>/*    machine records, one file per attempt
+systems/<slug>/...                   models, proofs, and harnesses
+"""
+
+import json
+from functools import cached_property
+from pathlib import Path
+
+import yaml
+
+from . import toolchains
+from .canon import digest, sha256
+from .published import Published
+from .records import Attempt, Check, Claim, Explanation, Review, System
+
+
+class LedgerError(Exception):
+    """A file of the ledger cannot be read."""
+
+
+def read_yaml(path: Path):
+    try:
+        return yaml.safe_load(path.read_text())
+    except yaml.YAMLError as error:
+        raise LedgerError(f"{path.parent.parent.name}/{path.parent.name}/{path.name}: {error}")
+
+
+class SystemDir:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @cached_property
+    def system(self) -> System:
+        return System(**read_yaml(self.path / "system.yaml"))
+
+    @property
+    def slug(self) -> str:
+        return self.path.name
+
+    @cached_property
+    def claims(self) -> dict[str, Claim]:
+        paths = sorted((self.path / "claims").glob("*.yaml"))
+        claims = [Claim(**read_yaml(path)) for path in paths]
+        return {claim.id: claim for claim in claims}
+
+    @cached_property
+    def explanations(self) -> dict[str, Explanation]:
+        paths = sorted((self.path / "explain").glob("*.yaml"))
+        found = [Explanation(**read_yaml(path)) for path in paths]
+        return {item.claim: item for item in found}
+
+    @cached_property
+    def reviews(self) -> list[Review]:
+        paths = sorted((self.path / "reviews").glob("*.yaml"))
+        return [Review(**read_yaml(path)) for path in paths]
+
+    def attempts(self, claim_id: str) -> list[Attempt]:
+        paths = sorted((self.path / "attempts" / claim_id).glob("*.json"))
+        return [Attempt(**json.loads(path.read_text())) for path in paths]
+
+    def write_attempt(self, attempt: Attempt) -> Path:
+        directory = self.path / "attempts" / attempt.claim
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{attempt.attempt_id}.json"
+        data = attempt.model_dump(mode="json", exclude_none=True)
+        path.write_text(json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+        return path
+
+    def file(self, name: str) -> Path:
+        path = (self.path / name).resolve()
+        if self.path.resolve() not in path.parents:
+            raise ValueError(f"{self.slug}: path escapes the system: {name!r}")
+        return path
+
+    def statement_files(self, check: Check) -> list[str]:
+        """The files that say what a check means. A review covers exactly these."""
+        config = check.config
+        if check.engine == "lean":
+            return [config["spec"]]
+        names = []
+        for key in ("module", "script", "file", "harness"):
+            if key in config:
+                names.append(config[key])
+        return names + list(config.get("extra", []))
+
+    def covered_files(self, check: Check) -> list[str]:
+        """Every file that can change what a check means, except the proofs of obligations."""
+        config, names = check.config, self.statement_files(check)
+        names += config.get("lib", []) + list(config.get("overlay", {}).values())
+        if "events" in config:
+            names.append(config["events"])
+        if "driver" in config:
+            names.append(config["driver"]["script"])
+        if "crate" in config:
+            base = self.file(config["crate"])
+            names += [
+                path.relative_to(self.path.resolve()).as_posix()
+                for path in sorted(base.rglob("*"))
+                if path.is_file() and "target" not in path.relative_to(base).parts
+            ]
+        return list(dict.fromkeys(names))
+
+    def statement_digest(self, claim: Claim, check: Check) -> str:
+        """A review becomes stale when anything that gives a check its meaning changes."""
+        config = {key: value for key, value in check.config.items() if key != "obligations"}
+        if check.engine == "lean":
+            config["obligations"] = [
+                {key: item.get(key) for key in ("id", "statement", "uses", "control")}
+                for item in check.config["obligations"]
+            ]
+        keep = {"bounds", "assumptions", "controls", "matrix", "safe_when", "expect", "subject"}
+        extra = {}
+        if check.validated_by:
+            extra["validated_by"] = check.validated_by
+        if check.config.get("tools"):
+            extra["tools"] = sha256(self.file("tools.toml").read_bytes())
+        return digest(
+            {
+                "statement": claim.statement,
+                "config": config,
+                "check": check.model_dump(mode="json", include=keep),
+                "commit": self.system.source.commit,
+                **extra,
+                "files": {
+                    name: sha256(self.file(name).read_bytes()) for name in self.covered_files(check)
+                },
+            }
+        )
+
+
+class Ledger:
+    def __init__(self, root: Path):
+        self.root = root
+
+    @cached_property
+    def published(self) -> Published | None:
+        """The results, if this ledger is a results repository. They fix the jobs of each run."""
+        found = Published(self.root)
+        return found if found.exists else None
+
+    @cached_property
+    def systems(self) -> dict[str, SystemDir]:
+        paths = sorted((self.root / "systems").glob("*/system.yaml"))
+        found = [SystemDir(path.parent) for path in paths]
+        for item in found:
+            toolchains.register(item.path / "tools.toml")
+        found.sort(key=lambda item: (item.system.order, item.slug))
+        return {item.slug: item for item in found}
+
+    def find(self, reference: str) -> tuple[SystemDir, Claim]:
+        """Find `slug/claim-id`, or a claim ID that only one system has."""
+        slug, _, claim_id = reference.rpartition("/")
+        matches = [
+            (system, system.claims[claim_id])
+            for name, system in self.systems.items()
+            if claim_id in system.claims and slug in ("", name)
+        ]
+        if len(matches) != 1:
+            raise KeyError(f"{len(matches)} claims match {reference!r}")
+        return matches[0]

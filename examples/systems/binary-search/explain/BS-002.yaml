@@ -1,0 +1,11 @@
+claim: BS-002
+author: the agent that built this system
+summary:
+- text: A window with fewer than 2^k elements needs at most k reads, because each read halves it.
+  refs:
+  - obligation:lean/fast
+- text: 'The control shows that the bound can fail: a search from left to right needs four reads for four
+    elements, and the bound allows three.'
+  refs:
+  - obligation:lean/slowSearchIsCaught
+next: []

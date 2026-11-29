@@ -1,0 +1,26 @@
+slug: binary-search
+title: Binary search
+kind: toy
+order: 10
+summary: >-
+  Find a value in an array that is in order. The program is short, and its most famous fault
+  stayed in the Java library for nine years.
+atlas:
+  components:
+    - {id: search, title: search, kind: function, summary: "Starts with the whole array as the window."}
+    - {id: loop, title: loop, kind: function, summary: "Halves the window [lo, hi) until it finds x or the window is empty."}
+    - {id: mid, title: mid, kind: function, summary: "Computes the middle of the window."}
+  edges:
+    - {from: search, to: loop, label: "window [0, n)"}
+    - {from: loop, to: mid, label: "lo, hi"}
+    - {from: loop, to: loop, label: "half window"}
+  state:
+    - {id: lo, owner: loop, title: "lo: the first candidate"}
+    - {id: hi, owner: loop, title: "hi: one past the last candidate"}
+  actions:
+    - {id: hit, component: loop, title: "a[mid] = x: return mid"}
+    - {id: right, component: loop, title: "a[mid] < x: move lo to mid + 1"}
+    - {id: left, component: loop, title: "a[mid] > x: move hi to mid"}
+  faults:
+    - "lo + hi can exceed the largest machine integer."
+    - "The caller can pass an array that is not in order."

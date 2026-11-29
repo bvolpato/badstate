@@ -1,0 +1,11 @@
+claim: BS-003
+author: the agent that built this system
+summary:
+- text: Z3 looked for any pair of 32-bit integers that puts `lo + (hi - lo) / 2` outside the window. There
+    is none.
+  refs:
+  - cell:z3/main
+- text: The same query with `(lo + hi) / 2` finds a counterexample, so the query can see the fault.
+  refs:
+  - cell:z3/control:naive
+next: []

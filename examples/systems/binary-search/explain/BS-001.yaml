@@ -1,0 +1,29 @@
+claim: BS-001
+author: the agent that built this system
+summary:
+- text: 'The search keeps a window and halves it. The proof has one idea: an element that leaves the window
+    cannot be x.'
+  refs:
+  - obligation:lean/missMeansAbsent
+- text: The middle is always inside the window, so each step makes the window smaller and the search ends.
+  refs:
+  - obligation:lean/midInside
+- text: If the search returns an index, that index holds x. This part does not need the array to be in
+    order.
+  refs:
+  - obligation:lean/foundIsRight
+- text: 'If the search returns nothing, x is not in the array. This part needs the order, and a control
+    proves that: the array [3, 1, 2] hides its 3.'
+  refs:
+  - obligation:lean/missMeansAbsent
+  - obligation:lean/orderIsNeeded
+- text: 'A second control proves that the statement is sharp: a search that moves `hi` one step too far
+    loses an element.'
+  refs:
+  - obligation:lean/offByOneIsCaught
+next:
+- text: The proof is about a Lean function with numbers that never overflow. BS-003 and BS-004 look at
+    real integers.
+  refs:
+  - claim:BS-003
+  - claim:BS-004

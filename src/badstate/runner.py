@@ -1,0 +1,211 @@
+"""Run checks on hosts and write attempts. This is the only writer of attempts."""
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .blobs import BlobStore
+from .canon import sha256
+from .controller import Controller
+from .engines import ENGINES, Cell, Context
+from .hosts import Host, load_hosts
+from .ledger import Ledger, SystemDir
+from .paths import state_dir
+from .protocol import JobSpec, Result
+from .queue import Queue
+from .records import Attempt, Claim
+from .status import cell_status
+
+
+@dataclass
+class Work:
+    context: Context
+    claim: Claim
+    cell: Cell
+    spec: JobSpec
+    # Hosts whose results the ledger already has.
+    done: list[str]
+
+
+@dataclass
+class RunReport:
+    run_id: str
+    written: list[tuple[SystemDir, Attempt]]
+    reused: int
+    refused: list[str]
+    counts: dict[str, int]
+
+
+def plan(
+    ledger: Ledger,
+    blobs: BlobStore,
+    targets: list[tuple[SystemDir, Claim]],
+    confirm: int,
+    force: bool,
+    only: Callable[[Cell], bool] = lambda cell: True,
+) -> tuple[list[Work], int, list[str]]:
+    """Find the runs that the ledger does not have yet."""
+    work, reused, refused = [], 0, []
+    for system, claim in targets:
+        context = Context(system, blobs)
+        attempts = system.attempts(claim.id)
+        for check in claim.checks:
+            engine = ENGINES[check.engine]
+            for cell in engine.cells(check):
+                if not only(cell):
+                    continue
+                status = cell_status(context, claim, cell, attempts)
+                if status.refusal:
+                    refused.append(f"{system.slug}/{claim.id} {cell.variant}: {status.refusal}")
+                elif not force and len(status.hosts) >= confirm:
+                    reused += 1
+                else:
+                    done = [] if force else status.hosts
+                    work.append(Work(context, claim, cell, engine.job(context, cell), done))
+    return work, reused, refused
+
+
+def run(
+    ledger: Ledger,
+    targets: list[tuple[SystemDir, Claim]],
+    hosts: dict[str, Host] | None = None,
+    confirm: int = 1,
+    force: bool = False,
+    only: Callable[[Cell], bool] = lambda cell: True,
+    log: Callable[[str], None] = print,
+    on_progress: Callable[[dict[str, int]], None] | None = None,
+    on_attempt: Callable[[SystemDir, Attempt], None] | None = None,
+    queue_path: Path | None = None,
+) -> RunReport:
+    blobs = BlobStore()
+    work, reused, refused = plan(ledger, blobs, targets, confirm, force, only)
+    run_id = time.strftime("run-%Y%m%d-%H%M%S")
+    queue = Queue(queue_path)
+    queue.note_code(run_id, code_digests())
+    if not force and adopt(queue, work):
+        # Results from a run that stopped early can make some of this work unnecessary.
+        work, reused, refused = plan(ledger, blobs, targets, confirm, force, only)
+    by_job: dict[str, list[Work]] = {}
+    for item in work:
+        by_job.setdefault(item.spec.job_id, []).append(item)
+    for job_id, items in by_job.items():
+        first = items[0]
+        label = f"{first.context.system.slug}/{first.claim.id} {first.cell.check.id} "
+        done = set.intersection(*(set(item.done) for item in items))
+        need = confirm - len(done)
+        queue.enqueue(run_id, first.spec, label + first.cell.variant, need, sorted(done))
+        assert job_id == first.spec.job_id
+    counts = {"jobs": 0, "done": 0, "active": 0, "open": 0, "exhausted": 0}
+    written: list[tuple[SystemDir, Attempt]] = []
+    seen: set[str] = set()
+
+    def collect(_counts: dict[str, int] | None = None) -> None:
+        """Write attempts as results arrive, so that an interrupted run keeps its evidence."""
+        for row in queue.results(run_id):
+            if row["state"] != "recorded" or row["attempt_id"] in seen:
+                continue
+            seen.add(row["attempt_id"])
+            result = Result(**json.loads(row["result"]))
+            for item in by_job.get(row["job_id"], []):
+                attempt = build_attempt(item, row, result, run_id)
+                item.context.system.write_attempt(attempt)
+                written.append((item.context.system, attempt))
+                if on_attempt:
+                    on_attempt(item.context.system, attempt)
+        if _counts is not None and on_progress:
+            on_progress(_counts)
+
+    if by_job:
+        controller = Controller(hosts or load_hosts(), queue, blobs, log)
+        try:
+            counts = controller.run(run_id, collect)
+        finally:
+            collect()
+            save_events(queue, run_id)
+    return RunReport(run_id, written, reused, refused, counts)
+
+
+def code_digests() -> dict[str, str]:
+    """The code that writes event logs. A log says nothing about another version."""
+    base = Path(__file__).parent
+    names = ("queue.py", "controller.py", "worker/bsworker.py")
+    return {name: sha256((base / name).read_bytes()) for name in names}
+
+
+def resume(
+    ledger: Ledger,
+    run_id: str,
+    hosts: dict[str, Host] | None = None,
+    log: Callable[[str], None] = print,
+    queue_path: Path | None = None,
+) -> tuple[dict[str, int], int]:
+    """Finish a run whose controller stopped, and write its results."""
+    blobs, queue = BlobStore(), Queue(queue_path)
+    queue.note_code(run_id, code_digests())
+    counts = Controller(hosts or load_hosts(), queue, blobs, log).run(run_id)
+    save_events(queue, run_id)
+    targets = [
+        (system, claim) for system in ledger.systems.values() for claim in system.claims.values()
+    ]
+    work, _, _ = plan(ledger, blobs, targets, confirm=1, force=True)
+    return counts, adopt(queue, work, run_id)
+
+
+def adopt(queue: Queue, work: list[Work], run_id: str = "") -> int:
+    """Write results that the queue has and the ledger does not have."""
+    count = 0
+    for item in work:
+        mine = item.context.system.attempts(item.claim.id)
+        known = {attempt.attempt_id for attempt in mine}
+        hosts = {
+            attempt.host
+            for attempt in mine
+            if attempt.job_id == item.spec.job_id
+            and (attempt.check, attempt.variant) == (item.cell.check.id, item.cell.variant)
+        }
+        for row in queue.recorded_for(item.spec.job_id):
+            # One result per host is enough, unless the person asks for one run.
+            wanted = row["run_id"] == run_id if run_id else row["host"] not in hosts
+            if row["attempt_id"] in known or not wanted:
+                continue
+            result = Result(**json.loads(row["result"]))
+            attempt = build_attempt(item, dict(row), result, row["run_id"])
+            item.context.system.write_attempt(attempt)
+            hosts.add(row["host"])
+            count += 1
+    return count
+
+
+def build_attempt(item: Work, row: dict, result: Result, run_id: str) -> Attempt:
+    engine = ENGINES[item.cell.check.engine]
+    outcome = engine.interpret(item.context, item.cell, result)
+    return Attempt(
+        attempt_id=result.attempt_id,
+        job_id=result.job_id,
+        run_id=run_id,
+        claim=item.claim.id,
+        check=item.cell.check.id,
+        variant=item.cell.variant,
+        role=item.cell.role,
+        engine=item.cell.check.engine,
+        host=row["host"],
+        os=result.os,
+        arch=result.arch,
+        sandbox=result.sandbox,
+        tools=item.spec.tool_versions,
+        inputs={part.path: part.sha256 for part in item.spec.inputs},
+        started=result.started,
+        wall_ms=int((result.ended - result.started) * 1000),
+        max_rss_mb=result.max_rss_mb,
+        outcome=outcome,
+    )
+
+
+def save_events(queue: Queue, run_id: str) -> Path:
+    """Keep the event log of a run. The protocol model is checked against these logs."""
+    path = state_dir() / "events" / f"{run_id}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(queue.events(run_id), indent=1))
+    return path

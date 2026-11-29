@@ -1,0 +1,14 @@
+# Copy this file to ~/.config/badstate/hosts.toml. Never commit your copy.
+
+[hosts.local]
+transport = "local"
+max_slots = 6      # CPUs that jobs can use
+min_slots = 2      # CPUs that stay available when the machine is busy
+max_load = 0.5     # use at most this part of the machine
+
+[hosts.w1]
+target = "user@build-1.example.com"   # an SSH destination or an alias from ~/.ssh/config
+root = "/var/tmp/badstate"            # where the worker keeps its files
+max_slots = 12
+max_load = 0.8
+labels = []                           # extra labels that a job can need

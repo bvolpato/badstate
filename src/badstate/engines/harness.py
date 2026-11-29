@@ -1,0 +1,258 @@
+"""Checks that run real code: Python scripts and Rust programs.
+
+A harness prints one line: `BADSTATE {"verdict": ..., "strength": ..., "cases": ...}`. A refuted
+verdict also has `counterexample`, and can have `steps` for the trace viewer. Each step has
+`action`, `actor`, `text`, and `state`.
+"""
+
+import json
+import subprocess
+from typing import Any
+
+from .. import toolchains
+from ..canon import digest, sha256
+from ..paths import data_dir
+from ..protocol import JobInput, JobSpec, Limits, Result, Step
+from ..records import Outcome, Trace, TraceStep
+from .base import Cell, Context, Engine, unfinished
+
+
+def report(context: Context, result: Result) -> Outcome:
+    early = unfinished(result)
+    if early:
+        return early
+    last = len(result.steps) - 1
+    text = context.read(result, f"step{last}.stdout")
+    errors = context.read(result, f"step{last}.stderr")
+    rows = [line for line in text.splitlines() if line.startswith("BADSTATE ")]
+    if len(rows) != 1 or result.steps[-1].exit != 0:
+        return Outcome(
+            verdict="inconclusive",
+            summary="The harness gave no verdict.",
+            detail=(text[-1500:] + errors[-1500:]),
+        )
+    data = json.loads(rows[0].removeprefix("BADSTATE "))
+    trace = None
+    if data.get("steps"):
+        previous: dict[str, Any] = {}
+        steps = []
+        for index, item in enumerate(data["steps"], start=1):
+            state = item.get("state", {})
+            changed = [key for key, value in state.items() if previous.get(key) != value]
+            steps.append(
+                TraceStep(
+                    index=index,
+                    action=item["action"],
+                    actor=item.get("actor", ""),
+                    text=item.get("text", ""),
+                    state=state,
+                    changed=changed if index > 1 else [],
+                )
+            )
+            previous = state
+        actors = list(dict.fromkeys(step.actor for step in steps if step.actor))
+        trace = Trace(steps=steps, actors=actors, violated=data.get("violated", ""))
+    return Outcome(
+        verdict=data["verdict"],
+        strength=data["strength"],
+        summary=data["summary"],
+        stats={key: data[key] for key in ("cases", "seed", "executions") if key in data},
+        counterexample=data.get("counterexample"),
+        trace=trace,
+    )
+
+
+def arguments(config: dict[str, Any]) -> list[str]:
+    extra = [f"--{key}={value}" for key, value in config.get("constants", {}).items()]
+    return [str(item) for item in config.get("args", [])] + extra
+
+
+class PythonEngine(Engine):
+    """Config: `script`, `extra` files, `args`, `constants` (become `--key=value`), and `tools`.
+
+    A harness receives the home of each tool as `--NAME=PATH`.
+    """
+
+    name = "python"
+
+    def job(self, context: Context, cell: Cell) -> JobSpec:
+        config = cell.config
+        names = [config["script"], *config.get("extra", [])]
+        script = config["script"].rsplit("/", 1)[-1]
+        tools = ["python", *config.get("tools", [])]
+        homes = [f"--{name}={{tool:{name}}}" for name in config.get("tools", [])]
+        return JobSpec(
+            engine="python",
+            inputs=[context.input(name, name.rsplit("/", 1)[-1]) for name in names],
+            tools=tools,
+            tool_versions={name: toolchains.version(name) for name in tools},
+            needs=config.get("needs", []),
+            steps=[
+                Step(
+                    argv=["{tool:python}/bin/python3", script, *arguments(config), *homes],
+                    env={"PYTHONHASHSEED": "0"},
+                )
+            ],
+            limits=Limits(wall_s=int(config.get("wall_s", 600))),
+        )
+
+    def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
+        return report(context, result)
+
+
+COPY = 'for try in 1 2 3 4 5 6 7 8 9; do cp "$1" program && exit 0; sleep 0.3; done; exit 1'
+
+
+class CargoEngine(Engine):
+    """Build a Rust program once per source digest, and run it without a network.
+
+    Config: `crate` (a directory of the system) or `pinned: true` (the pinned source of the
+    system), `overlay` (files to add to the source), `target` (`bin:NAME` or `example:NAME`),
+    `features`, `args`, `constants`, `rustflags`, and `wall_s`.
+
+    `commit` selects another commit of the pinned source, such as a fix. `env` adds settings to the
+    build. `driver` has a Python `script` that drives the program, and the `option` that receives the
+    directory of the program.
+    """
+
+    name = "cargo"
+
+    def job(self, context: Context, cell: Cell) -> JobSpec:
+        config = cell.config
+        inputs = []
+        if config.get("pinned"):
+            sha = context.blobs.put(pinned_archive(context, config.get("commit", "")))
+            inputs.append(JobInput(path="src", sha256=sha, unpack=True))
+        else:
+            base = context.system.file(config["crate"])
+            for path in sorted(base.rglob("*")):
+                name = path.relative_to(base).as_posix()
+                if path.is_file() and not name.startswith("target/"):
+                    inputs.append(context.input(f"{config['crate']}/{name}", f"src/{name}"))
+        for target, name in config.get("overlay", {}).items():
+            inputs.append(context.input(name, f"src/{target}"))
+        for target, text in sliced_files(context, config).items():
+            inputs.append(context.text_input(f"src/{target}", text))
+        kind, _, name = config["target"].partition(":")
+        cargo = ["{tool:rust}/bin/cargo"]
+        env = {
+            "PATH": "{tool:rust}/bin:/usr/bin:/bin",
+            "CARGO_HOME": "{cache}/cargo",
+            "CARGO_TARGET_DIR": "{cache}/target",
+            "RUSTFLAGS": config.get("rustflags", ""),
+            "CARGO_TERM_COLOR": "never",
+            "CARGO_NET_RETRY": "5",
+            **config.get("env", {}),
+        }
+        features = []
+        if not config.get("default_features", True):
+            features.append("--no-default-features")
+        if config.get("features"):
+            features += ["--features", ",".join(config["features"])]
+        manifest = ["--manifest-path", "src/Cargo.toml"]
+        build = [*cargo, "build", "--release", "--offline", "--locked", *manifest, *features]
+        folder = "release/examples" if kind == "example" else "release"
+        # The cache key has every build input, so that a cached binary always matches its source.
+        build_inputs = {
+            "inputs": [item.model_dump() for item in inputs],
+            "features": features,
+            "rustflags": env["RUSTFLAGS"],
+            "target": config["target"],
+            "rust": toolchains.version("rust"),
+        }
+        if config.get("env"):
+            build_inputs["env"] = config["env"]
+        cache = digest(build_inputs)
+        tools = ["rust"]
+        last = [Step(argv=["{job}/program", *arguments(config)])]
+        driver = config.get("driver")
+        if driver:
+            script = driver["script"].rsplit("/", 1)[-1]
+            inputs.append(context.input(driver["script"], script))
+            tools.append("python")
+            move = f"mkdir bin && mv program bin/{name}"
+            last = [
+                Step(argv=["sh", "-c", move]),
+                Step(
+                    argv=[
+                        "{tool:python}/bin/python3",
+                        script,
+                        *arguments(config),
+                        f"--{driver['option']}={{job}}/bin",
+                    ],
+                    env={"PYTHONHASHSEED": "0"},
+                ),
+            ]
+        return JobSpec(
+            engine="cargo",
+            inputs=inputs,
+            tools=tools,
+            tool_versions={tool: toolchains.version(tool) for tool in tools},
+            needs=["cc"],
+            steps=[
+                # Fetching checks each crate against Cargo.lock. It does not run crate code.
+                Step(
+                    argv=[*cargo, "fetch", "--locked", *manifest],
+                    env=env,
+                    net="host",
+                    timeout_s=900,
+                ),
+                Step(argv=[*build, f"--{kind}", name], env=env, timeout_s=2400),
+                # Cargo replaces the binary in each build, also when nothing changed. A job that shares
+                # the cache can miss it for a moment, so each job runs its own copy.
+                Step(argv=["sh", "-c", COPY, "copy", f"{{cache}}/target/{folder}/{name}"]),
+                *last,
+            ],
+            limits=Limits(
+                wall_s=int(config.get("wall_s", 900)),
+                cpus=int(config.get("cpus", 1)),
+                memory_mb=8192,
+            ),
+            cache=f"cargo-{cache}",
+        )
+
+    def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
+        return report(context, result)
+
+
+def sliced_files(context: Context, config: dict[str, Any]) -> dict[str, str]:
+    """Copy named files from the pinned source, without the rest of the project.
+
+    `slice` has `files` (target to source path), an optional `commit`, and optional `patch` edits
+    for a control. A patch that matches nothing is an error, so that a control cannot do nothing.
+    """
+    settings = config.get("slice")
+    if not settings:
+        return {}
+    source = context.system.system.source
+    git = mirror(source.repo, commit := settings.get("commit", source.commit))
+    found = {}
+    for target, path in settings["files"].items():
+        shown = subprocess.run([*git, "show", f"{commit}:{path}"], check=True, capture_output=True)
+        found[target] = shown.stdout.decode()
+    for edit in settings.get("patch", []):
+        text = found[edit["file"]]
+        if text.count(edit["find"]) != 1:
+            raise ValueError(f"{edit['file']}: the patch does not match exactly one place")
+        found[edit["file"]] = text.replace(edit["find"], edit["replace"])
+    return found
+
+
+def pinned_archive(context: Context, commit: str = "") -> bytes:
+    """The pinned source as a tar file."""
+    source = context.system.system.source
+    commit = commit or source.commit
+    git = mirror(source.repo, commit)
+    archive = [*git, "archive", "--format=tar", commit, *source.include]
+    return subprocess.run(archive, check=True, capture_output=True).stdout
+
+
+def mirror(repo: str, commit: str) -> list[str]:
+    """A git command in a local bare mirror that has the commit."""
+    path = data_dir() / "mirrors" / sha256(repo.encode())[:16]
+    if not path.exists():
+        subprocess.run(["git", "clone", "-q", "--bare", repo, str(path)], check=True)
+    git = ["git", "-C", str(path)]
+    if subprocess.run([*git, "cat-file", "-e", commit], capture_output=True).returncode != 0:
+        subprocess.run([*git, "fetch", "-q", "origin", commit], check=True)
+    return git

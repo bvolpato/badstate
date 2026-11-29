@@ -1,0 +1,8 @@
+claim: BS-004
+check: z3
+digest: 27524ad753016267feecc69a4cf1b9b0e1b9ed0baccbf63b15289d955f3ba3b3
+author: the builder
+reader: independent reader agent
+verdict: faithful
+notes: The counterexample refutes the sentence under the listed wrap rule. The control with the safe midpoint
+  holds, so the formula and not the window makes the difference.

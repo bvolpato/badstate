@@ -1,0 +1,45 @@
+[project]
+name = "badstate"
+version = "0.1.0"
+description = "Find implicit invariants in code, and the runs that break them"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+urls = { Homepage = "https://bvolpato.github.io/badstate/", Results = "https://github.com/bvolpato/badstate-results" }
+dependencies = [
+  "pydantic>=2.9,<3",
+  "PyYAML>=6,<7",
+  "starlette>=0.40,<2",
+  "uvicorn>=0.30,<1",
+  "typer>=0.15,<1",
+  "rich>=13",
+]
+
+[project.scripts]
+badstate = "badstate.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.12,<1", "httpx>=0.27,<1", "hypothesis>=6.100,<7"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/badstate"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["systems", "examples", "web"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "C4", "PIE", "RET", "RUF", "SIM", "UP"]
+ignore = ["B904", "SIM105", "SIM108"]
+
+[tool.ruff.lint.per-file-ignores]
+# The worker runs on Python 3.9.
+"src/badstate/worker/bsworker.py" = ["B905", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

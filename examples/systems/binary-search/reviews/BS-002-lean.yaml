@@ -1,0 +1,9 @@
+claim: BS-002
+check: lean
+digest: 949aa8573a7b938e8d17f613f29e379290329236412a0f7049d43316208ee736
+author: the builder
+reader: independent reader agent
+verdict: faithful
+notes: Nat.log2 rounds down, so the proved bound is at least as strong as the sentence. The function reads
+  copies the branches of loop by hand, and the listed assumption says so. For n = 0 the Lean logarithm
+  is 0.

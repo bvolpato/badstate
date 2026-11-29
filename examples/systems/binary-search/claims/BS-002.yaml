@@ -1,0 +1,21 @@
+id: BS-002
+title: Binary search reads few elements
+statement: A search of n elements reads at most log2(n) + 1 of them.
+kind: bound
+origin: stated
+why: Speed is the reason to use this program. A wrong step can keep it correct and make it slow.
+depends_on: []
+checks:
+  - id: lean
+    title: Lean proof of the read count
+    engine: lean
+    subject: model
+    bounds: None. The proof covers every array of integers and every value.
+    assumptions:
+      - The function `reads` counts the probes of the loop. Each probe counts as one read.
+    config:
+      root: proofs
+      spec: proofs/BinarySearch/Spec.lean
+      obligations:
+        - {id: fast, statement: BinarySearch.Fast, file: proofs/BinarySearch/Fast.lean, theorem: BinarySearch.fast}
+        - {id: slowSearchIsCaught, statement: BinarySearch.SlowSearchIsCaught, file: proofs/BinarySearch/SlowSearch.lean, theorem: BinarySearch.slowSearchIsCaught, control: true}

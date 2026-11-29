@@ -1,0 +1,202 @@
+"""TLA+ models, checked with TLC.
+
+Config: `module`, `constants`, `invariants`, `properties`, `spec` or `init`/`next`, `deadlock`,
+`view`, `symmetry`, `constraint`, `workers`, `heap_mb`, `wall_s`, and `extra` modules.
+
+A model can have a variable `act`, a record that names the last step: `name`, `actor`, and
+optionally `from`, the step number whose effect this step observes. The trace viewer uses it.
+"""
+
+import re
+from typing import Any
+
+from .. import toolchains
+from ..protocol import JobSpec, Limits, Result, Step
+from ..records import Outcome, Trace, TraceStep
+from ..tlavalue import parse_state
+from .base import Cell, Context, Engine, stem, unfinished
+
+MESSAGE = re.compile(r"@!@!@STARTMSG (\d+):(\d+) @!@!@\n(.*?)\n?@!@!@ENDMSG \1 @!@!@", re.DOTALL)
+# TLC message codes. See tlc2/output/EC.java.
+SUCCESS, STATS, DEPTH = "2193", "2199", "2194"
+INVARIANT, INITIAL_INVARIANT, DEADLOCK, TEMPORAL = "2110", "2107", "2114", "2116"
+ACTION_PROPERTY = "2112"
+STATE, STUTTERING, BACK_TO_STATE = "2217", "2218", "2122"
+
+
+def constant(value: Any) -> str:
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        return "{" + ", ".join(constant(item) for item in value) + "}"
+    text = str(value)
+    # `=Name` is a model value or an operator name. Other text is a string.
+    return text[1:] if text.startswith("=") else f'"{text}"'
+
+
+def config_text(config: dict[str, Any]) -> str:
+    lines = []
+    if "init" in config:
+        lines += [f"INIT {config['init']}", f"NEXT {config['next']}"]
+    else:
+        lines.append(f"SPECIFICATION {config.get('spec', 'Spec')}")
+    for name, value in config.get("constants", {}).items():
+        lines.append(f"CONSTANT {name} = {constant(value)}")
+    for key, word in (
+        ("invariants", "INVARIANT"),
+        ("properties", "PROPERTY"),
+        ("constraints", "CONSTRAINT"),
+        ("action_constraints", "ACTION_CONSTRAINT"),
+    ):
+        lines += [f"{word} {name}" for name in config.get(key, [])]
+    for key in ("view", "symmetry"):
+        if key in config:
+            lines.append(f"{key.upper()} {config[key]}")
+    lines.append(f"CHECK_DEADLOCK {constant(bool(config.get('deadlock', False)))}")
+    return "\n".join(lines) + "\n"
+
+
+def narration(templates: dict[str, str], name: str, scope: dict[str, Any]) -> str:
+    """Fill `{act.value}` and `{queue.0}` in a template from the state after a step."""
+    template = templates.get(name, "")
+
+    def lookup(match: re.Match) -> str:
+        value: Any = scope
+        for part in match.group(1).split("."):
+            if isinstance(value, dict):
+                value = value.get(part, "?")
+            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+                value = value[int(part)]
+            else:
+                return "?"
+        return str(value)
+
+    return re.sub(r"\{([A-Za-z0-9_.]+)\}", lookup, template)
+
+
+def build_trace(messages: list[tuple[str, str]], templates: dict[str, str]) -> Trace | None:
+    steps, actors, loop_to = [], [], None
+    previous: dict[str, Any] = {}
+    for code, body in messages:
+        if code == BACK_TO_STATE:
+            found = re.search(r"(\d+):", body)
+            loop_to = int(found.group(1)) if found else None
+        if code == STUTTERING:
+            loop_to = len(steps)
+        if code != STATE:
+            continue
+        head, _, rest = body.partition("\n")
+        match = re.match(r"(\d+): <(.*?)(?: line .*)?>", head)
+        if not match:
+            continue
+        index, label = int(match.group(1)), match.group(2).strip()
+        state = parse_state(rest)
+        act = state.pop("act", None)
+        state.pop("step", None)
+        act = act if isinstance(act, dict) else {}
+        initial = label.startswith("Initial")
+        name = "Init" if initial else str(act.get("name", label))
+        actor = "" if initial else str(act.get("actor", ""))
+        if actor and actor not in actors:
+            actors.append(actor)
+        source = act.get("from")
+        steps.append(
+            TraceStep(
+                index=index,
+                action=name,
+                actor=actor,
+                text=narration(templates, name, {**state, "act": act, "before": previous}),
+                state=state,
+                changed=[] if initial else [k for k, v in state.items() if previous.get(k) != v],
+                source=source if isinstance(source, int) and 0 < source < index else None,
+            )
+        )
+        previous = state
+    return Trace(steps=steps, actors=sorted(actors), loop_to=loop_to) if steps else None
+
+
+class TlcEngine(Engine):
+    name = "tlc"
+
+    def job(self, context: Context, cell: Cell) -> JobSpec:
+        config = cell.config
+        module = config["module"]
+        name = stem(module)
+        inputs = [context.input(module, f"{name}.tla")]
+        inputs += [context.input(item, item.rsplit("/", 1)[-1]) for item in config.get("extra", [])]
+        inputs.append(context.text_input(f"{name}.cfg", config_text(config)))
+        workers = int(config.get("workers", 1))
+        heap = int(config.get("heap_mb", 1024))
+        java = ["{tool:jre}/bin/java", "-XX:+UseParallelGC", f"-Xmx{heap}m"]
+        # TLC unpacks its standard modules into the temporary directory.
+        java += ["-Djava.io.tmpdir={job}/.tmp", "-cp"]
+        # A fixed fingerprint and one worker by default give the same run on every host.
+        tlc = ["{tool:tla2tools}/tla2tools.jar", "tlc2.TLC", "-tool", "-fp", "0", "-metadir"]
+        flags = [".states", "-workers", str(workers), "-config", f"{name}.cfg"]
+        if "simulate" in config:
+            flags += ["-simulate", f"num={config['simulate']}", "-seed", str(config["seed"])]
+        return JobSpec(
+            engine="tlc",
+            inputs=inputs,
+            tools=["jre", "tla2tools"],
+            tool_versions={key: toolchains.version(key) for key in ("jre", "tla2tools")},
+            steps=[Step(argv=[*java, *tlc, *flags, f"{name}.tla"])],
+            limits=Limits(
+                wall_s=int(config.get("wall_s", 600)), cpus=workers, memory_mb=heap + 512
+            ),
+        )
+
+    def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
+        early = unfinished(result)
+        if early:
+            return early
+        text = context.read(result, "step0.stdout")
+        messages = [(code, body) for code, _, body in MESSAGE.findall(text)]
+        bodies = dict(messages)
+        stats: dict[str, Any] = {}
+        # The last report holds the totals. Earlier reports show progress.
+        totals = re.findall(r"(\d+) states generated, (\d+) distinct states found", text)
+        if totals:
+            stats = {"states": int(totals[-1][0]), "distinct": int(totals[-1][1])}
+        depth = re.search(r"depth of the complete state graph search is (\d+)", text)
+        if depth:
+            stats["depth"] = int(depth.group(1))
+        violated = ""
+        for code in (INVARIANT, INITIAL_INVARIANT, ACTION_PROPERTY):
+            if code in bodies:
+                found = re.search(r"(?:Invariant|property) (\S+) is", bodies[code])
+                violated = found.group(1) if found else "an invariant"
+        if DEADLOCK in bodies:
+            violated = "Deadlock"
+        if TEMPORAL in bodies:
+            violated = "Liveness"
+        if violated:
+            trace = build_trace(messages, cell.check.narrate)
+            if trace:
+                trace.violated = violated
+            count = f" after {len(trace.steps) - 1} steps" if trace else ""
+            return Outcome(
+                verdict="refuted",
+                strength="bounded",
+                summary=f"TLC reached a state that breaks {violated}{count}.",
+                stats=stats,
+                trace=trace,
+            )
+        if SUCCESS in bodies and result.steps[-1].exit == 0 and "simulate" not in cell.config:
+            return Outcome(
+                verdict="holds",
+                strength="bounded",
+                summary=f"TLC explored all {stats.get('distinct', '?')} states in the bounds.",
+                stats=stats,
+            )
+        # SANY writes parse errors between the messages, so remove the markers and keep all text.
+        plain = re.sub(r"@!@!@.*?@!@!@\n?", "", text)
+        tail = plain[-2500:] + context.read(result, "step0.stderr")[-500:]
+        return Outcome(
+            verdict="inconclusive",
+            summary="TLC did not finish the search.",
+            stats=stats,
+            detail=tail[-3000:],
+        )

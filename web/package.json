@@ -1,0 +1,25 @@
+{
+  "name": "badstate-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:site": "tsc --noEmit -p tsconfig.site.json && vite build -c vite.site.config.ts && vite build -c vite.site.config.ts --ssr server.tsx --outDir ../dist-ssr && node site/prerender.mjs",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.0.0",
+    "computer-modern": "0.1.3",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.0.0",
+    "typescript": "^6.0.0 || ^7.0.0",
+    "vite": "^8.0.0"
+  }
+}

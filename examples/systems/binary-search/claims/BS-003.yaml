@@ -1,0 +1,21 @@
+id: BS-003
+title: The safe midpoint stays in the window
+statement: >-
+  For 32-bit signed integers with 0 <= lo < hi, the value lo + (hi - lo) / 2 is at least lo and
+  less than hi.
+kind: invariant
+origin: implied
+why: BS-001 uses numbers without a limit. This claim removes that gap for one machine width.
+depends_on: [BS-001]
+checks:
+  - id: z3
+    title: Z3 over all windows, about 2^61
+    engine: smt
+    subject: model
+    bounds: 32-bit signed integers, every pair with 0 <= lo < hi.
+    config:
+      file: smt/midpoint.smt2
+      defines: {SAFE: [Bool, "true"]}
+      show: [lo, hi, mid]
+    controls:
+      - {id: naive, title: "(lo + hi) / 2 overflows", set: {defines: {SAFE: [Bool, "false"]}}}

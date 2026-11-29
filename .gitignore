@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+web/dist/
+web/dist-site/
+web/dist-ssr/
+web/site/data.json
+src/badstate/static/
+/site/
+.DS_Store
+# Private configuration belongs in ~/.config/badstate. These names guard against accidents.
+hosts.toml
+private-patterns.txt
+*.local.toml

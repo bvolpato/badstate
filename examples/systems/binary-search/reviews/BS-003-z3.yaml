@@ -1,0 +1,8 @@
+claim: BS-003
+check: z3
+digest: ed229cdd8288062a7cf440ea8945ab2743503a2a9afae70329f6994e82bb2279
+author: the builder
+reader: independent reader agent
+verdict: faithful
+notes: The query negates exactly the sentence over 32-bit vectors, and no operation of the safe form can
+  overflow. The control uses the same constraints and is satisfiable, so the query is not empty.

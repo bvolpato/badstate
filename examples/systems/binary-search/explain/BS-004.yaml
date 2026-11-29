@@ -1,0 +1,16 @@
+claim: BS-004
+author: the agent that built this system
+summary:
+- text: This sentence sounds obvious and is false. The sum `lo + hi` can exceed the largest 32-bit integer
+    and become negative.
+  refs:
+  - cell:z3/main
+- text: Java had this fault in its library for about nine years. It needs an array with more than a billion
+    elements, so tests did not find it.
+  refs:
+  - check:z3
+- text: 'This is the kind of fault that badstate looks for: an assumption that nobody wrote down, which
+    holds in every small test.'
+  refs:
+  - check:z3
+next: []

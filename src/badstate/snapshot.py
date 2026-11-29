@@ -1,0 +1,302 @@
+"""Build the data that the web pages read. The same files serve the local server and the export.
+
+index.json                     systems, claim summaries, next actions, runs, notes
+claims/<slug>/<claim>.json     one claim with its checks, files, attempts, and traces
+"""
+
+import time
+from typing import Any
+
+from . import __version__
+from .blobs import BlobStore
+from .days import day_of
+from .engines import Context
+from .ledger import Ledger
+from .published import win_rows
+from .records import Explanation
+from .status import CellStatus, CheckStatus, ClaimStatus, next_actions, system_status
+from .steering import read_notes
+from .wins import all_wins, ordered
+
+MAX_FILE = 200_000
+
+
+def statuses(ledger: Ledger, only: set[str] | None = None) -> dict[str, dict[str, ClaimStatus]]:
+    blobs = BlobStore()
+    return {
+        slug: system_status(Context(item, blobs, ledger.published))
+        for slug, item in ledger.systems.items()
+        if only is None or slug in only
+    }
+
+
+def claim_summary(slug: str, status: ClaimStatus) -> dict[str, Any]:
+    claim = status.claim
+    return {
+        "ref": f"{slug}/{claim.id}",
+        "id": claim.id,
+        "title": claim.title,
+        "statement": claim.statement,
+        "kind": claim.kind,
+        "origin": claim.origin,
+        "depends_on": claim.depends_on,
+        "verdict": status.verdict,
+        "finding": status.finding,
+        "surprise": status.surprise,
+        "dead": claim.dead,
+        "evidence": [
+            {
+                "check": check.check.id,
+                "engine": check.check.engine,
+                "subject": check.subject,
+                "verdict": check.verdict,
+                "strength": check.strength,
+                "confirmations": check.confirmations,
+                "controls": check.controls,
+                "review": check.review.verdict
+                if check.review and not check.review_stale
+                else ("stale" if check.review else "none"),
+            }
+            for check in status.checks
+        ],
+    }
+
+
+def cell_data(cell: CellStatus) -> dict[str, Any]:
+    best = cell.best
+    return {
+        "variant": cell.cell.variant,
+        "role": cell.cell.role,
+        "title": cell.cell.extra.get("title", ""),
+        "expect": cell.cell.expect if cell.cell.role == "control" else "holds",
+        "point": cell.cell.extra.get("point", {}),
+        "verdict": cell.verdict,
+        "hosts": cell.hosts,
+        "stale": cell.stale,
+        "refusal": cell.refusal,
+        "job_id": cell.job_id,
+        "attempts": [
+            {
+                "attempt_id": item.attempt_id,
+                "run_id": item.run_id,
+                "host": item.host,
+                "platform": f"{item.os}-{item.arch}",
+                "sandbox": item.sandbox,
+                "wall_ms": item.wall_ms,
+                "started": item.started,
+                "verdict": item.outcome.verdict,
+                "tools": item.tools,
+            }
+            for item in cell.attempts
+        ],
+        "outcome": best.outcome.model_dump(mode="json", exclude_none=True) if best else None,
+    }
+
+
+def check_files(status: ClaimStatus, check: CheckStatus) -> list[dict[str, str]]:
+    """Every file that a reader needs: statements first, then proofs and harnesses."""
+    names = list(status.system.statement_files(check.check))
+    config = check.check.config
+    for item in config.get("obligations", []):
+        if item["file"] not in names:
+            names.append(item["file"])
+    if config.get("crate"):
+        base = status.system.file(config["crate"])
+        for path in sorted((base / "src").rglob("*.rs")):
+            names.append(path.relative_to(status.system.path.resolve()).as_posix())
+    files = []
+    for name in dict.fromkeys(names):
+        path = status.system.file(name)
+        if path.is_file() and path.stat().st_size < MAX_FILE:
+            role = "statement" if name in status.system.statement_files(check.check) else "proof"
+            files.append({"path": name, "role": role, "text": path.read_text()})
+    return files
+
+
+def claim_detail(slug: str, status: ClaimStatus) -> dict[str, Any]:
+    explanation = status.system.explanations.get(status.claim.id)
+    return {
+        **claim_summary(slug, status),
+        "system": {
+            "slug": slug,
+            "title": status.system.system.title,
+            "source": status.system.system.source.model_dump(),
+        },
+        "why": status.claim.why,
+        "anchors": [item.model_dump() for item in status.claim.anchors],
+        "checks": [
+            {
+                "id": check.check.id,
+                "title": check.check.title,
+                "engine": check.check.engine,
+                "subject": check.subject,
+                "expect": check.check.expect,
+                "verdict": check.verdict,
+                "expected": check.expected,
+                "strength": check.strength,
+                "confirmations": check.confirmations,
+                "controls": check.controls,
+                "bounds": check.check.bounds,
+                "assumptions": check.check.assumptions,
+                "validated_by": check.check.validated_by,
+                "review": check.review.model_dump() if check.review else None,
+                "review_stale": check.review_stale,
+                "statement_digest": status.system.statement_digest(status.claim, check.check),
+                "files": check_files(status, check),
+                "cells": [cell_data(cell) for cell in check.cells],
+                "obligations": check.check.config.get("obligations", []),
+            }
+            for check in status.checks
+        ],
+        "explanation": explanation.model_dump() if explanation else None,
+    }
+
+
+def runs(ledger: Ledger) -> list[dict[str, Any]]:
+    """Every run with its attempts, newest first. Attempts come from the ledger."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for slug, system in ledger.systems.items():
+        for claim_id in system.claims:
+            for item in system.attempts(claim_id):
+                grouped.setdefault(item.run_id, []).append(
+                    {
+                        "id": item.attempt_id,
+                        "job": item.job_id[:16],
+                        "ref": f"{slug}/{claim_id}",
+                        "check": item.check,
+                        "variant": item.variant,
+                        "engine": item.engine,
+                        "host": item.host,
+                        "platform": f"{item.os}-{item.arch}",
+                        "started": item.started,
+                        "wall_ms": item.wall_ms,
+                        "verdict": item.outcome.verdict,
+                        "role": item.role,
+                    }
+                )
+    rows = [run_row(run_id, attempts) for run_id, attempts in grouped.items()]
+    rows.sort(key=lambda row: row["started"], reverse=True)
+    return rows
+
+
+def run_row(run_id: str, attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One run. Its times and hosts come from exactly these attempts."""
+    # Two claims can share a job. Its attempt then belongs to both, and ran once.
+    unique = list({row["id"]: row for row in attempts}.values())
+    unique.sort(key=lambda row: row["started"])
+    return {
+        "run_id": run_id,
+        "started": unique[0]["started"],
+        "ended": max(row["started"] + row["wall_ms"] / 1000 for row in unique),
+        "hosts": sorted({row["host"] for row in unique}),
+        "attempts": unique,
+    }
+
+
+def lab_data(slug: str, claims: dict[str, ClaimStatus], lab) -> dict[str, Any]:
+    points: dict[str, dict[str, Any]] = {}
+    for reference in lab.checks:
+        claim_id, _, check_id = reference.partition("/")
+        for check in claims[claim_id].checks:
+            if check.check.id != check_id:
+                continue
+            for cell in check.cells:
+                point = cell.cell.extra.get("point")
+                if not point:
+                    continue
+                row = points.setdefault(cell.cell.variant, {"point": point, "verdicts": {}})
+                row["verdicts"][reference] = cell.verdict
+                row["predicted"] = "holds" if cell.cell.role == "main" else "refuted"
+    return {
+        "system": slug,
+        "title": lab.title,
+        "summary": lab.summary,
+        "axes": lab.axes,
+        "checks": lab.checks,
+        "points": list(points.values()),
+    }
+
+
+def win_data(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]]) -> list[dict[str, Any]]:
+    if ledger.published:
+        return win_rows(ledger.published, found)
+    return [
+        {
+            **item.win.model_dump(mode="json"),
+            "state": item.state,
+            "digest": item.digest,
+            "gates": [
+                {"name": gate.name, "passed": gate.passed, "detail": gate.detail}
+                for gate in item.gates
+            ],
+            "verdicts": {ref: status.verdict for ref, status in item.claims.items()},
+        }
+        for item in ordered(all_wins(ledger, found))
+    ]
+
+
+def index(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]], live: bool) -> dict[str, Any]:
+    return {
+        "version": __version__,
+        # A copy tells the day, and not when somebody works.
+        "generated": time.time() if live else day_of(time.time()),
+        "live": live,
+        "systems": [
+            {
+                "slug": slug,
+                "title": item.system.title,
+                "kind": item.system.kind,
+                "summary": item.system.summary,
+                "source": item.system.source.model_dump(),
+                "atlas": item.system.atlas.model_dump(by_alias=True),
+                "claims": [claim_summary(slug, status) for status in found[slug].values()],
+                "labs": [lab_data(slug, found[slug], lab) for lab in item.system.labs],
+            }
+            for slug, item in ledger.systems.items()
+        ],
+        "next": next_actions(ledger, found),
+        "runs": runs(ledger),
+        "notes": read_notes(ledger),
+        "wins": win_data(ledger, found),
+    }
+
+
+def reference_errors(
+    explanation: Explanation, status: ClaimStatus, found: dict[str, dict[str, ClaimStatus]]
+) -> list[str]:
+    """Each reference of an explanation must point at something that exists."""
+    errors = []
+    checks = {check.check.id: check for check in status.checks}
+    for sentence in [*explanation.summary, *explanation.next]:
+        if not sentence.refs and sentence in explanation.summary:
+            errors.append(f"no reference: {sentence.text[:60]!r}")
+        for reference in sentence.refs:
+            kind, _, rest = reference.partition(":")
+            good = False
+            if kind == "check":
+                good = rest in checks
+            elif kind == "claim":
+                slug, _, claim_id = rest.rpartition("/")
+                good = claim_id in found.get(slug or status.system.slug, {})
+            elif kind == "source":
+                good = bool(rest)
+            elif kind == "obligation":
+                check_id, _, item = rest.partition("/")
+                good = check_id in checks and any(
+                    row["id"] == item for row in checks[check_id].check.config["obligations"]
+                )
+            elif kind == "step":
+                where, _, number = rest.partition("#")
+                check_id, _, variant = where.partition("/")
+                for cell in checks[check_id].cells if check_id in checks else []:
+                    trace = cell.best.outcome.trace if cell.best else None
+                    if cell.cell.variant == variant and trace:
+                        good = number.isdigit() and 1 <= int(number) <= len(trace.steps)
+            elif kind == "cell":
+                check_id, _, variant = rest.partition("/")
+                good = check_id in checks and any(
+                    cell.cell.variant == variant for cell in checks[check_id].cells
+                )
+            if not good:
+                errors.append(f"bad reference {reference!r}")
+    return errors

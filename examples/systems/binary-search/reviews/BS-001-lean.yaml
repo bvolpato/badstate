@@ -1,0 +1,8 @@
+claim: BS-001
+check: lean
+digest: 673c9381c3dc81b5755a7a12e0dda350dce2dd98f0e0cc58f96cecba301e44ea
+author: the builder
+reader: independent reader agent
+verdict: faithful
+notes: Correct states both halves of the sentence for every ordered array of integers, and the order is
+  the only hypothesis. The controls show that the order is needed and that an off-by-one program fails.

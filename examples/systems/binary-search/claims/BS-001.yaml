@@ -1,0 +1,27 @@
+id: BS-001
+title: Binary search is correct
+statement: >-
+  For every array in order and every value x, the search returns an index that holds x if x is in
+  the array, and returns nothing if x is not in the array.
+kind: invariant
+origin: stated
+why: This is the meaning of the program. The proof covers arrays of every length.
+checks:
+  - id: lean
+    title: Lean proof for every array
+    engine: lean
+    subject: model
+    bounds: None. The proof covers every array of integers and every value.
+    assumptions:
+      - Indexes are natural numbers without a limit. BS-003 covers machine integers.
+      - The program is a Lean function. It is not the source of a library.
+    config:
+      root: proofs
+      spec: proofs/BinarySearch/Spec.lean
+      obligations:
+        - {id: midInside, statement: BinarySearch.MidInside, file: proofs/BinarySearch/MidInside.lean, theorem: BinarySearch.midInside}
+        - {id: foundIsRight, statement: BinarySearch.FoundIsRight, uses: [midInside], file: proofs/BinarySearch/FoundIsRight.lean, theorem: BinarySearch.foundIsRight}
+        - {id: missMeansAbsent, statement: BinarySearch.MissMeansAbsent, uses: [midInside], file: proofs/BinarySearch/MissMeansAbsent.lean, theorem: BinarySearch.missMeansAbsent}
+        - {id: correct, statement: BinarySearch.Correct, uses: [foundIsRight, missMeansAbsent], file: proofs/BinarySearch/Correct.lean, theorem: BinarySearch.correct}
+        - {id: orderIsNeeded, statement: BinarySearch.OrderIsNeeded, file: proofs/BinarySearch/Controls.lean, theorem: BinarySearch.orderIsNeeded, control: true}
+        - {id: offByOneIsCaught, statement: BinarySearch.OffByOneIsCaught, file: proofs/BinarySearch/Controls.lean, theorem: BinarySearch.offByOneIsCaught, control: true}

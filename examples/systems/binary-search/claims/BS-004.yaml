@@ -1,0 +1,25 @@
+id: BS-004
+title: The classic midpoint stays in the window
+statement: >-
+  For 32-bit signed integers with 0 <= lo < hi, the value (lo + hi) / 2 is at least lo and less
+  than hi.
+kind: assumption
+origin: implied
+why: >-
+  Programs assumed this for decades. java.util.Arrays.binarySearch had this fault until Java 6
+  (Sun bug 5045582). It is our first calibration target.
+checks:
+  - id: z3
+    title: Z3 looks for a window that breaks it
+    engine: smt
+    subject: model
+    expect: refuted
+    bounds: 32-bit signed integers, every pair with 0 <= lo < hi.
+    assumptions:
+      - 32-bit addition wraps around on overflow, as in Java and in Go.
+    config:
+      file: smt/midpoint.smt2
+      defines: {SAFE: [Bool, "false"]}
+      show: [lo, hi, mid]
+    controls:
+      - {id: safe, title: "The safe midpoint has no such window", expect: holds, set: {defines: {SAFE: [Bool, "true"]}}}

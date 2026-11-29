@@ -1,0 +1,142 @@
+"""The local web server. It listens on this machine only."""
+
+import json
+import shutil
+from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import snapshot
+from .ledger import Ledger
+from .public import public_claim, public_index
+from .queue import Queue
+from .steering import add_note
+
+STATIC = Path(__file__).with_name("static")
+
+
+def build_app(root: Path) -> Starlette:
+    cache: dict[str, object] = {}
+
+    def stamp() -> tuple:
+        """A cheap fingerprint of the ledger, so that an unchanged ledger is not read again."""
+        newest, count = 0, 0
+        for path in (root / "systems").rglob("*"):
+            if path.is_file():
+                newest, count = max(newest, path.stat().st_mtime_ns), count + 1
+        return newest, count
+
+    def load() -> tuple[Ledger, dict]:
+        key = stamp()
+        if cache.get("key") != key:
+            ledger = Ledger(root)
+            cache.update(key=key, value=(ledger, snapshot.statuses(ledger)))
+        return cache["value"]
+
+    def index(_request: Request) -> Response:
+        ledger, found = load()
+        return JSONResponse(snapshot.index(ledger, found, live=True))
+
+    def claim(request: Request) -> Response:
+        _, found = load()
+        slug, claim_id = request.path_params["slug"], request.path_params["claim"]
+        status = found.get(slug, {}).get(claim_id)
+        if status is None:
+            return JSONResponse({"error": "no such claim"}, status_code=404)
+        return JSONResponse(snapshot.claim_detail(slug, status))
+
+    def live(_request: Request) -> Response:
+        queue = Queue()
+        recent = queue.runs(1)
+        if not recent:
+            return JSONResponse({"run": None})
+        run_id = recent[0]["run_id"]
+        rows = queue.results(run_id)
+        hosts: dict[str, dict[str, int]] = {}
+        for row in rows:
+            counts = hosts.setdefault(row["host"], {})
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
+        return JSONResponse({"run": run_id, "progress": queue.progress(run_id), "hosts": hosts})
+
+    async def steer(request: Request) -> Response:
+        # A page on another site cannot send this header without permission from this server.
+        if request.headers.get("x-badstate") != "1":
+            return JSONResponse({"error": "missing header"}, status_code=403)
+        body = json.loads(await request.body())
+        ledger, _ = load()
+        try:
+            note = add_note(
+                ledger, str(body["ref"]), str(body["action"]), str(body.get("text", ""))
+            )
+        except (KeyError, ValueError) as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+        return JSONResponse(note)
+
+    def home(_request: Request) -> Response:
+        return FileResponse(STATIC / "index.html")
+
+    app = Starlette(
+        routes=[
+            Route("/", home),
+            Route("/data/index.json", index),
+            Route("/data/claims/{slug}/{claim}.json", claim),
+            Route("/data/live.json", live),
+            Route("/api/steer", steer, methods=["POST"]),
+            Mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False)),
+        ]
+    )
+    return HostGuard(app)
+
+
+class HostGuard:
+    """Reject other host names, so that a web page cannot reach this server through DNS."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            host = dict(scope["headers"]).get(b"host", b"").decode().rsplit(":", 1)[0]
+            if host not in ("127.0.0.1", "localhost"):
+                response = JSONResponse({"error": "host not allowed"}, status_code=403)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def serve(root: Path, port: int) -> None:
+    uvicorn.run(build_app(root), host="127.0.0.1", port=port, log_level="warning")
+
+
+def export(root: Path, target: Path, only: set[str] | None = None) -> int:
+    """Write a static copy of the pages. It has no server and no steering.
+
+    With `only`, the copy is public: it has only these systems, and `public` makes it coarse.
+    """
+    ledger = Ledger(root)
+    found = snapshot.statuses(ledger)
+    index = snapshot.index(ledger, found, live=False)
+    if only is not None:
+        found = {slug: claims for slug, claims in found.items() if slug in only}
+        index = public_index(index, only)
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(STATIC, target)
+    data = target / "data"
+    data.mkdir()
+    (data / "index.json").write_text(json.dumps(index))
+    count = 1
+    for slug, claims in found.items():
+        (data / "claims" / slug).mkdir(parents=True)
+        for claim_id, status in claims.items():
+            detail = snapshot.claim_detail(slug, status)
+            if only is not None:
+                detail = public_claim(detail)
+            (data / "claims" / slug / f"{claim_id}.json").write_text(json.dumps(detail))
+            count += 1
+    return count
