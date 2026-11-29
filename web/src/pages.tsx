@@ -205,7 +205,7 @@ export function Lattice({ lab, matches = () => true }: { lab: Lab; matches?: (po
           </tr></tbody>
         </table></div>
       )}
-      <p className="faint">{minimal.includes(shown!) ? "This is the weakest safe choice. " : ""}Lines go to the choices that differ in one ordering. Point at a mark to see its choice.</p>
+      <p className="faint">{minimal.includes(shown!) ? "This is the weakest safe choice. " : ""}Lines go to the choices that differ in one place. Point at a mark to see its choice.</p>
     </>
   );
 }
@@ -219,7 +219,7 @@ export function LabPage({ lab }: { lab: Lab }) {
       <p className="crumbs"><a href="#/">systems</a> / <a href={`#/s/${lab.system}`}>{lab.system}</a></p>
       <h1>{lab.title}</h1>
       <p className="lead"><Prose text={lab.summary} /> {safe.length} of {lab.points.length} choices are safe. The weakest safe choice
-        has {least} strong orderings. {lab.checks.length} checkers agree on {agree} of {lab.points.length} points.</p>
+        has {least} strong {least === 1 ? "value" : "values"}.{lab.checks.length > 1 && ` ${lab.checks.length} checkers agree on ${agree} of ${lab.points.length} points.`}</p>
       <div className="filters">
         {axes.map((axis) => (
           <label key={axis}>{axis}

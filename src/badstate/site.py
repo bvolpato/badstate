@@ -188,7 +188,7 @@ def collect(ledger: Ledger, public: bool) -> dict[str, Any]:
         "trace": trace_example(shown),
         "proof": proof_example(shown),
         "walk": walk_example(shown, public),
-        "lab": labs[0],
+        "lab": next(lab for lab in labs if lab["system"] == CODE[0]),
         "code": lab_code(ledger),
         "run": max(runs, key=lambda run: (len(run["hosts"]), len(run["attempts"]))),
         "wins": wins,

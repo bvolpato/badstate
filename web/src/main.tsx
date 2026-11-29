@@ -25,7 +25,7 @@ function App() {
         <nav>
           <a href="#/">{index.live ? "systems" : "results"}</a>
           <a href="#/wins">wins</a>
-          {index.systems.filter((item) => item.labs.length > 0).map((item) => <a key={item.slug} href={`#/lab/${item.slug}/0`}>lab</a>)}
+          {index.systems.filter((item) => item.labs.length > 0).map((item) => <a key={item.slug} href={`#/lab/${item.slug}/0`}>{item.slug} lab</a>)}
           <a href="#/fleet">fleet</a>
           <a href="#/graveyard">graveyard</a>
         </nav>
