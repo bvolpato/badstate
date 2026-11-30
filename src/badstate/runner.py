@@ -1,6 +1,7 @@
 """Run checks on hosts and write attempts. This is the only writer of attempts."""
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from .blobs import BlobStore
 from .canon import sha256
 from .controller import Busy, Controller
 from .engines import ENGINES, Cell, Context
-from .hosts import Host, load_hosts
+from .hosts import Host, TransportError, Worker, WorkerError, load_hosts
 from .ledger import Ledger, SystemDir
 from .paths import state_dir
 from .protocol import JobSpec, Result
@@ -135,13 +136,68 @@ def run(
             on_progress(_counts)
 
     if by_job:
-        controller = Controller(hosts or load_hosts(), queue, blobs, log)
+        chosen = hosts or load_hosts()
+        specs = [items[0].spec for items in by_job.values()]
+        missing = prepare(chosen, specs, blobs, log)
+        controller = Controller(chosen, queue, blobs, log)
         try:
             counts = when_free(lambda: controller.run(run_id, collect), log)
         finally:
             collect()
             save_events(queue, run_id)
+    if by_job and counts["open"]:
+        for line in unfinished(queue, run_id, by_job, missing):
+            log(line)
     return RunReport(run_id, written, reused, refused, counts)
+
+
+def prepare(
+    hosts: dict[str, Host], specs: list[JobSpec], blobs: BlobStore, log: Callable[[str], None]
+) -> dict[str, str]:
+    """Install the tools that the jobs need. Return why a host is not ready."""
+    reasons: dict[str, str] = {}
+
+    def ready(host: Host) -> None:
+        worker = Worker(host, blobs)
+        try:
+            worker.bootstrap()
+            wanted = {tool for spec in specs if worker.supports(spec) for tool in spec.tools}
+            todo = worker.missing_tools(sorted(wanted))
+            if todo:
+                log(f"{host.alias}: installing {', '.join(todo)}")
+                worker.install_tools(todo)
+        except (TransportError, WorkerError) as error:
+            # The controller talks to the host again, and gives up by its own rules.
+            reasons[host.alias] = str(error)[:200]
+            return
+        for spec in specs:
+            if not worker.supports(spec):
+                reasons.setdefault(host.alias, "does not have what some jobs need")
+
+    threads = [threading.Thread(target=ready, args=(host,), daemon=True) for host in hosts.values()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return reasons
+
+
+def unfinished(
+    queue: Queue, run_id: str, by_job: dict[str, list[Work]], reasons: dict[str, str]
+) -> list[str]:
+    """Which jobs no host ran, what they need, and why a host was not ready."""
+    recorded = {row["job_id"] for row in queue.results(run_id) if row["state"] == "recorded"}
+    lines = []
+    for job_id, items in by_job.items():
+        if job_id not in recorded:
+            item = items[0]
+            needs = ", ".join([f"{item.spec.limits.cpus} free CPUs", *item.spec.needs])
+            where = f"{item.context.system.slug}/{item.claim.id} {item.cell.check.id}"
+            lines.append(f"not run: {where} {item.cell.variant} (needs {needs})")
+    if not lines:
+        lines.append("A second host is missing for some jobs.")
+    lines += [f"{alias}: {reason}" for alias, reason in sorted(reasons.items())]
+    return lines[:12]
 
 
 def when_free(work: Callable[[], Any], log: Callable[[str], None]) -> Any:
