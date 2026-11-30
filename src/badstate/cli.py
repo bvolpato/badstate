@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import agents, server, snapshot
+from . import compare as comparison
 from . import fixes as fix_ledger
 from . import prove as prover
 from . import publish as publisher
@@ -26,12 +27,14 @@ from .privacy import audit, scan
 from .published import verdict_problems
 from .queue import Queue
 from .records import Review
-from .runner import code_digests
+from .runner import ALL, MAIN, code_digests
 from .runner import resume as resume_work
 from .runner import run as run_work
 from .status import next_actions, system_status
 from .steering import add_note, read_notes, standing
 
+# Checkers that can contradict a verdict. See `Engine.others`.
+OTHERS = ("everystate",)
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 console = Console(width=None if sys.stdout.isatty() else 180)
 COLORS = {
@@ -113,8 +116,13 @@ def check(
     hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
     confirm: Annotated[int, typer.Option(help="Run each job on this many hosts.")] = 1,
     force: Annotated[bool, typer.Option(help="Run again even if the ledger has a result.")] = False,
+    backend: Annotated[
+        str, typer.Option(help="main, all, or another checker: everystate (experimental).")
+    ] = MAIN,
 ):
     """Run the checks of claims on all hosts, and record what happened."""
+    if backend not in (MAIN, ALL, *OTHERS):
+        raise typer.BadParameter(f"no checker has the name {backend!r}")
     ledger = open_ledger()
     chosen = load_hosts()
     if hosts:
@@ -136,6 +144,7 @@ def check(
         log=lambda line: console.print(f"[dim]{line}[/]", highlight=False),
         on_progress=progress,
         on_attempt=show_attempt,
+        backend=backend,
     )
     for line in report.refused:
         console.print(f"[magenta]refused[/] {line}")
@@ -143,6 +152,38 @@ def check(
         f"{report.run_id}: {len(report.written)} attempts written, {report.reused} reused, "
         f"{report.counts['open'] + report.counts['exhausted']} unfinished"
     )
+
+
+@app.command()
+def compare(
+    references: Annotated[list[str] | None, typer.Argument()] = None,
+    binary: Annotated[
+        Path | None, typer.Option(help="A local build to run. Its results are not recorded.")
+    ] = None,
+    backend: Annotated[str, typer.Option(help="The other checker.")] = OTHERS[0],
+):
+    """Show where another checker disagrees with the recorded verdicts."""
+    if backend not in OTHERS:
+        raise typer.BadParameter(f"no checker has the name {backend!r}")
+    ledger = open_ledger()
+    targets = select(ledger, references or [])
+    if binary:
+        found = comparison.with_build(
+            ledger, targets, backend, binary.expanduser(), log=console.print
+        )
+    else:
+        found = comparison.recorded(ledger, targets, backend)
+    for color, word, lines in (
+        ("red", "disagree", found.disputes),
+        ("yellow", "note", found.notes),
+        ("dim", "open", found.open),
+    ):
+        for line in lines:
+            console.print(f"[{color}]{word:8}[/] {line}", highlight=False)
+    console.print(
+        f"{found.agree} agree, {len(found.disputes)} disagree, {len(found.open)} without an answer"
+    )
+    raise typer.Exit(1 if found.disputes else 0)
 
 
 @app.command("resume")
@@ -200,9 +241,10 @@ def prune(apply: Annotated[bool, typer.Option(help="Delete. Without it, only lis
             keep = set()
             for check_item in status_item.checks:
                 for cell in check_item.cells:
-                    chosen = cell.conclusive or cell.attempts[-1:]
-                    newest = {item.host: item for item in chosen}
-                    keep |= {item.attempt_id for item in newest.values()}
+                    for attempts in (cell.attempts, *cell.opinions.values()):
+                        good = [item for item in attempts if item.outcome.verdict != "inconclusive"]
+                        newest = {item.host: item for item in good or attempts[-1:]}
+                        keep |= {item.attempt_id for item in newest.values()}
             folder = system.path / "attempts" / status_item.claim.id
             for path in sorted(folder.glob("*.json")):
                 if path.stem not in keep:
@@ -506,7 +548,7 @@ def lint():
                             f"[yellow]{where} {check_item.check.id}: the log is from other code[/]"
                         )
                 if check_item.verdict == "conflict":
-                    errors.append(f"{where} {check_item.check.id}: hosts disagree")
+                    errors.append(f"{where} {check_item.check.id}: {check_item.conflict}")
         for claim_id in ledger.systems[slug].explanations:
             if claim_id not in claims:
                 errors.append(f"{slug}: explanation of {claim_id}, which does not exist")

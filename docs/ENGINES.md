@@ -1,6 +1,6 @@
 # Engines
 
-An engine turns a check into jobs and turns results into verdicts. The contract is `Engine` in [base.py](../src/badstate/engines/base.py): `cells`, `refuse`, `job`, and `interpret`.
+An engine turns a check into jobs and turns results into verdicts. The contract is `Engine` in [base.py](../src/badstate/engines/base.py): `cells`, `refuse`, `job`, `others`, and `interpret`.
 
 A check makes one cell per point of its `matrix`, and one cell per control. Each cell is one job. `safe_when` marks the points of a matrix that must hold. Every other point must be refuted.
 
@@ -11,6 +11,27 @@ TLC explores every state within the bounds. The result is `bounded`.
 To make a counterexample readable, give the model a variable `act`, a record with `name`, `actor`, and other values. A `from` value names an earlier step whose effect this step observes. Use `view` to keep `act` out of the state. In the claim, `narrate` has one sentence per action, with values such as `{act.val}`.
 
 Distribution: each matrix point and each control is one job. Split a large model with a matrix over its constants.
+
+### A second checker (experimental)
+
+[everystate](https://github.com/mattzcarey/everystate) is a checker for TLA+ in Rust. It reads the same files as TLC and writes the same messages, so it can check every TLA+ model and every trace. It is young and its support here is experimental. It runs only if you ask for it.
+
+```sh
+badstate check --backend everystate CLAIM-ID   # only everystate
+badstate check --backend all CLAIM-ID          # TLC and everystate
+badstate compare                               # where they disagree
+badstate compare --binary ./everystate         # a local build against the recorded verdicts
+```
+
+TLC makes the verdict. everystate can contradict it, and cannot make one or confirm one. A different verdict is a `conflict`. A different number of states in a complete search is also a `conflict`: one search has a fault, or the two read the model differently. If the difference is in everystate, delete its attempt from the ledger.
+
+`--binary` runs on this machine in the sandbox of the worker, and writes nothing to the ledger. Use it to find faults in a new version of everystate.
+
+everystate keeps all states in memory. On Linux, the job has a memory limit. A model with a large heap runs only there.
+
+everystate follows TLC 1.8.0, and the pinned TLC is 1.7.4. `UNION A \cup B` without parentheses is an error in everystate, so the result is `inconclusive`. `TLCGet("level")` in a constraint stops everystate one level earlier, so the result is a `conflict`. Compare with TLC 1.8.0 before you report a fault.
+
+A run with `simulate` has no second checker, because the two checkers choose other random paths.
 
 ## Lean (`lean`)
 
@@ -51,7 +72,7 @@ The crate is in the system, or the engine takes files from the pinned source wit
 
 ## Traces (`trace`)
 
-A log of the real program becomes a TLA+ module. The trace module applies one event per step, with the same rules as the protocol model. TLC reports the first event that the rules forbid.
+A log of the real program becomes a TLA+ module. The trace module applies one event per step, with the same rules as the protocol model. TLC reports the first event that the rules forbid. everystate can check the same trace.
 
 ## Not here yet
 

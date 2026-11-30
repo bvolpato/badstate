@@ -32,6 +32,8 @@ A job has a digest over its inputs, tools, and settings. An attempt counts only 
 
 `--confirm 2` runs each job on two hosts. Two hosts that disagree are a `conflict`, which is a fault in the tools. Two results from one host count as one.
 
+Two hosts run the same checker, so a fault of the checker can be in both results. Another checker of the same model can show such a fault. It can make a `conflict`, and it does not count as a host. See [a second checker](ENGINES.md#a-second-checker-experimental).
+
 ## Readers
 
 A checker cannot tell whether a formal statement means what the sentence says. A reader who did not write the statement compares them. A review pins the sentence, the settings, and the formal files. It becomes stale when one of them changes.

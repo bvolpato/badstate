@@ -76,6 +76,13 @@ class Engine:
     def job(self, context: Context, cell: Cell) -> JobSpec:
         raise NotImplementedError
 
+    def others(self, context: Context, cell: Cell) -> dict[str, JobSpec]:
+        """Jobs that ask other checkers the same question, by the name of the checker.
+
+        Another checker can contradict a verdict, and cannot make one.
+        """
+        return {}
+
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
         raise NotImplementedError
 

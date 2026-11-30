@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from .engines import ENGINES, Cell, Context
 from .ledger import Ledger, SystemDir
-from .records import Attempt, Check, Claim, Review
+from .records import Attempt, Check, Claim, Outcome, Review
 
 ORDER = {"sampled": 0, "bounded": 1, "proved": 2}
 
@@ -20,6 +20,8 @@ class CellStatus:
     attempts: list[Attempt]
     stale: int
     refusal: str = ""
+    # What other checkers found for the same question.
+    opinions: dict[str, list[Attempt]] = field(default_factory=dict)
 
     @property
     def conclusive(self) -> list[Attempt]:
@@ -27,22 +29,51 @@ class CellStatus:
 
     @property
     def verdict(self) -> str:
-        """`conflict` means that two hosts disagree. That is a fault in our tools."""
+        """`conflict` means that two runs disagree. That is a fault in our tools."""
         verdicts = {item.outcome.verdict for item in self.conclusive}
-        if len(verdicts) > 1:
+        if len(verdicts) > 1 or self.disputes:
             return "conflict"
         if verdicts:
             return verdicts.pop()
         return "inconclusive" if self.attempts else "not-run"
 
     @property
+    def disputes(self) -> dict[str, str]:
+        """Other checkers that contradict this run. Without a run of its own, a cell has none."""
+        if not self.conclusive:
+            return {}
+        mine, found = self.conclusive[-1].outcome, {}
+        for name in self.opinions:
+            for item in self.conclusive_opinions(name):
+                reason = dispute(mine, item.outcome)
+                if reason:
+                    found[name] = reason
+        return found
+
+    def conclusive_opinions(self, name: str) -> list[Attempt]:
+        found = self.opinions.get(name, [])
+        return [item for item in found if item.outcome.verdict != "inconclusive"]
+
+    @property
     def hosts(self) -> list[str]:
+        """The hosts that confirm the run. Another checker does not add one."""
         return sorted({item.host for item in self.conclusive})
 
     @property
     def best(self) -> Attempt | None:
         pool = self.conclusive or self.attempts
         return pool[-1] if pool else None
+
+
+def dispute(mine: Outcome, other: Outcome) -> str:
+    """How two conclusive runs of one question contradict each other, or nothing."""
+    if mine.verdict != other.verdict:
+        return f"found {other.verdict}, not {mine.verdict}"
+    # A complete search has one number of states. Another number needs an explanation.
+    counts = [item.stats.get("distinct") for item in (mine, other)]
+    if mine.verdict == "holds" and None not in counts and counts[0] != counts[1]:
+        return f"explored {counts[1]} states, not {counts[0]}"
+    return ""
 
 
 @dataclass
@@ -70,7 +101,7 @@ class CheckStatus:
     @property
     def verdict(self) -> str:
         verdicts = [item.verdict for item in self.of_role("main")]
-        if "conflict" in verdicts:
+        if any(item.verdict == "conflict" for item in self.cells):
             return "conflict"
         found = None
         if "refuted" in verdicts:
@@ -81,6 +112,14 @@ class CheckStatus:
             gaps = {"vacuous": "vacuous", "missing": "unproven-control"}
             return gaps.get(self.controls, found)
         return "inconclusive" if "inconclusive" in verdicts else "not-run"
+
+    @property
+    def conflict(self) -> str:
+        """Who disagrees."""
+        for item in self.cells:
+            for name, reason in item.disputes.items():
+                return f"{name} {reason} ({item.cell.variant})."
+        return "Two hosts disagree."
 
     @property
     def strength(self) -> str | None:
@@ -133,17 +172,24 @@ class ClaimStatus:
 
 def cell_status(context: Context, claim: Claim, cell: Cell, attempts: list[Attempt]) -> CellStatus:
     engine, refusal, job_id = ENGINES[cell.check.engine], "", None
+    others: dict[str, str] = {}
     if context.published:
         where = f"{context.system.slug}/{claim.id}/{cell.check.id}"
         job_id = context.published.jobs.get((where, cell.variant))
     if job_id is None:
         refusal = engine.refuse(context, cell) or ""
         job_id = "" if refusal else engine.job(context, cell).job_id
+        if not refusal:
+            others = {name: spec.job_id for name, spec in engine.others(context, cell).items()}
     mine = [
         item for item in attempts if item.check == cell.check.id and item.variant == cell.variant
     ]
     current = [item for item in mine if item.job_id == job_id and not refusal]
-    return CellStatus(cell, job_id, current, len(mine) - len(current), refusal)
+    opinions = {
+        name: [item for item in mine if item.job_id == other] for name, other in others.items()
+    }
+    stale = len(mine) - len(current) - sum(len(items) for items in opinions.values())
+    return CellStatus(cell, job_id, current, stale, refusal, opinions)
 
 
 def claim_status(context: Context, claim: Claim) -> ClaimStatus:
@@ -196,7 +242,7 @@ def next_actions(ledger: Ledger, statuses: dict[str, dict[str, ClaimStatus]]) ->
             for check in status.checks:
                 ref = f"{where} {check.check.id}"
                 if check.verdict == "conflict":
-                    rows.append((0, ref, "Two hosts disagree. Find the fault in the tools."))
+                    rows.append((0, ref, f"{check.conflict} Find the fault in the tools."))
                 elif check.verdict == "vacuous":
                     rows.append((1, ref, "A control passed. The check cannot see that fault."))
                 elif check.verdict in ("holds", "refuted") and not check.expected:

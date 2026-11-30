@@ -18,6 +18,9 @@ from .queue import Queue
 from .records import Attempt, Claim
 from .status import cell_status
 
+# The checker that makes verdicts, or every checker of a check.
+MAIN, ALL = "main", "all"
+
 
 @dataclass
 class Work:
@@ -45,8 +48,9 @@ def plan(
     confirm: int,
     force: bool,
     only: Callable[[Cell], bool] = lambda cell: True,
+    backend: str = MAIN,
 ) -> tuple[list[Work], int, list[str]]:
-    """Find the runs that the ledger does not have yet."""
+    """Find the runs that the ledger does not have yet. `backend` is MAIN, ALL, or a checker."""
     work, reused, refused = [], 0, []
     for system, claim in targets:
         context = Context(system, blobs)
@@ -59,11 +63,19 @@ def plan(
                 status = cell_status(context, claim, cell, attempts)
                 if status.refusal:
                     refused.append(f"{system.slug}/{claim.id} {cell.variant}: {status.refusal}")
-                elif not force and len(status.hosts) >= confirm:
-                    reused += 1
-                else:
-                    done = [] if force else status.hosts
-                    work.append(Work(context, claim, cell, engine.job(context, cell), done))
+                    continue
+                jobs = []
+                if backend in (MAIN, ALL):
+                    jobs.append((engine.job(context, cell), status.hosts))
+                for name, spec in engine.others(context, cell).items():
+                    if backend in (name, ALL):
+                        found = {item.host for item in status.conclusive_opinions(name)}
+                        jobs.append((spec, sorted(found)))
+                for spec, done in jobs:
+                    if not force and len(done) >= confirm:
+                        reused += 1
+                    else:
+                        work.append(Work(context, claim, cell, spec, [] if force else done))
     return work, reused, refused
 
 
@@ -78,15 +90,16 @@ def run(
     on_progress: Callable[[dict[str, int]], None] | None = None,
     on_attempt: Callable[[SystemDir, Attempt], None] | None = None,
     queue_path: Path | None = None,
+    backend: str = MAIN,
 ) -> RunReport:
     blobs = BlobStore()
-    work, reused, refused = plan(ledger, blobs, targets, confirm, force, only)
+    work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
     run_id = time.strftime("run-%Y%m%d-%H%M%S")
     queue = Queue(queue_path)
     queue.note_code(run_id, code_digests())
     if not force and adopt(queue, work):
         # Results from a run that stopped early can make some of this work unnecessary.
-        work, reused, refused = plan(ledger, blobs, targets, confirm, force, only)
+        work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
     by_job: dict[str, list[Work]] = {}
     for item in work:
         by_job.setdefault(item.spec.job_id, []).append(item)
@@ -149,7 +162,7 @@ def resume(
     targets = [
         (system, claim) for system in ledger.systems.values() for claim in system.claims.values()
     ]
-    work, _, _ = plan(ledger, blobs, targets, confirm=1, force=True)
+    work, _, _ = plan(ledger, blobs, targets, confirm=1, force=True, backend=ALL)
     return counts, adopt(queue, work, run_id)
 
 

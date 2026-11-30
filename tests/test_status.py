@@ -136,3 +136,112 @@ def test_a_review_becomes_stale_when_the_sentence_changes(ledger, tmp_path):
     path = system.path / "claims" / "T-001.yaml"
     path.write_text(path.read_text().replace("has no model", "has a model"))
     assert status(Ledger(ledger.root), tmp_path).checks[0].review_stale
+
+
+TLA = """
+id: T-002
+title: Counter
+statement: The counter is small.
+kind: invariant
+origin: stated
+checks:
+  - id: tlc
+    title: TLC
+    engine: tlc
+    subject: model
+    config: {module: M.tla, invariants: [Small]}
+    controls:
+      - {id: wrong, title: "wrong", set: {invariants: [Wrong]}}
+"""
+
+
+@pytest.fixture
+def model(ledger):
+    base = ledger.root / "systems" / "t"
+    (base / "claims" / "T-002.yaml").write_text(TLA)
+    (base / "M.tla").write_text("---- MODULE M ----\n====\n")
+    return Ledger(ledger.root)
+
+
+def ran(model, tmp_path, checker, variant, verdict, host="a", distinct=3):
+    """Record what one checker found for one run of the model."""
+    system, ctx, engine = model.systems["t"], context(model, tmp_path), ENGINES["tlc"]
+    check = system.claims["T-002"].checks[0]
+    cell = next(item for item in engine.cells(check) if item.variant == variant)
+    spec = engine.job(ctx, cell) if checker == "tlc" else engine.others(ctx, cell)[checker]
+    number = len(system.attempts("T-002"))
+    system.write_attempt(
+        Attempt(
+            attempt_id=f"attempt-{number}",
+            job_id=spec.job_id,
+            run_id="r",
+            claim="T-002",
+            check="tlc",
+            variant=variant,
+            role=cell.role,
+            engine="tlc",
+            host=host,
+            os="linux",
+            arch="x",
+            sandbox="none",
+            tools=spec.tool_versions,
+            inputs={},
+            started=0,
+            wall_ms=1,
+            max_rss_mb=1,
+            outcome=Outcome(
+                verdict=verdict, strength="bounded", summary="", stats={"distinct": distinct}
+            ),
+        )
+    )
+
+
+def found(model, tmp_path):
+    return system_status(context(model, tmp_path))["T-002"].checks[0]
+
+
+def test_another_checker_cannot_make_or_confirm_a_verdict(model, tmp_path):
+    ran(model, tmp_path, "everystate", "main", "holds")
+    ran(model, tmp_path, "everystate", "control:wrong", "refuted")
+    assert found(model, tmp_path).verdict == "not-run"
+    ran(model, tmp_path, "tlc", "main", "holds", host="b")
+    ran(model, tmp_path, "tlc", "control:wrong", "refuted", host="b")
+    check = found(model, tmp_path)
+    assert check.verdict == "holds" and check.confirmations == 1
+    assert all(cell.stale == 0 for cell in check.cells)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "distinct", "conflict"),
+    [("holds", 3, ""), ("holds", 2, "explored 2"), ("refuted", 2, "found refuted")],
+)
+def test_another_checker_can_contradict_a_verdict(model, tmp_path, verdict, distinct, conflict):
+    ran(model, tmp_path, "tlc", "main", "holds")
+    ran(model, tmp_path, "tlc", "control:wrong", "refuted")
+    ran(model, tmp_path, "everystate", "main", verdict, distinct=distinct)
+    check = found(model, tmp_path)
+    assert check.verdict == ("conflict" if conflict else "holds")
+    assert conflict in check.conflict
+
+
+def test_a_control_on_which_checkers_disagree_is_not_a_passed_control(model, tmp_path):
+    ran(model, tmp_path, "tlc", "main", "holds")
+    ran(model, tmp_path, "tlc", "control:wrong", "refuted")
+    ran(model, tmp_path, "everystate", "control:wrong", "holds")
+    check = found(model, tmp_path)
+    assert check.verdict == "conflict"
+    assert "control:wrong" in check.conflict
+
+
+def test_a_checker_that_does_not_finish_contradicts_nothing(model, tmp_path):
+    ran(model, tmp_path, "tlc", "main", "holds")
+    ran(model, tmp_path, "tlc", "control:wrong", "refuted")
+    ran(model, tmp_path, "everystate", "main", "inconclusive", distinct=1)
+    assert found(model, tmp_path).verdict == "holds"
+
+
+def test_a_random_run_has_no_second_checker(model, tmp_path):
+    check = model.systems["t"].claims["T-002"].checks[0]
+    check.config["simulate"], check.config["seed"] = 10, 1
+    cell = ENGINES["tlc"].cells(check)[0]
+    assert ENGINES["tlc"].others(context(model, tmp_path), cell) == {}

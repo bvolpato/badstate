@@ -34,6 +34,30 @@ sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 kind = "file"
 filename = "tla2tools.jar"
 
+# The archives have the program without the right to run it.
+[everystate]
+version = "0.4.3"
+[everystate.linux-aarch64]
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.3/everystate-linux-arm64.tar.gz"
+sha256 = "563d074b2cc78e8f807742263ddba347a5b2e605d574f48cfd3674aaca6d4d05"
+kind = "tar"
+post = [["chmod", "755", "{tool}/everystate"]]
+[everystate.linux-x86_64]
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.3/everystate-linux-x64.tar.gz"
+sha256 = "26161aee384d53a5872574161ca1c841bc5609143b5cc676a7b37443fbafa28d"
+kind = "tar"
+post = [["chmod", "755", "{tool}/everystate"]]
+[everystate.macos-aarch64]
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.3/everystate-darwin-arm64.tar.gz"
+sha256 = "0e66f2306b6160ca1460a8948db09131a993fa841cdd7e383569e2cbedf5933c"
+kind = "tar"
+post = [["chmod", "755", "{tool}/everystate"]]
+[everystate.macos-x86_64]
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.3/everystate-darwin-x64.tar.gz"
+sha256 = "67873728983683c5baf6c092eb71647e25b68b1d6fa8860b7684ba318be1dfcc"
+kind = "tar"
+post = [["chmod", "755", "{tool}/everystate"]]
+
 [lean]
 version = "4.36.0"
 [lean.linux-aarch64]

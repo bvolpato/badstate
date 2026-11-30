@@ -92,6 +92,14 @@ def parse(text: str) -> Any:
     return value
 
 
+def parse_or_text(text: str) -> Any:
+    """A checker can print a set that it did not expand, such as `{1} \\X {2}`. Keep that text."""
+    try:
+        return parse(text)
+    except (ValueError, IndexError):
+        return text
+
+
 def parse_state(text: str) -> dict[str, Any]:
     """Parse one TLC state: `/\\ x = 1` per variable, or `x = 1` when there is one variable."""
     state, current = {}, None
@@ -102,4 +110,4 @@ def parse_state(text: str) -> dict[str, Any]:
             state[current] = match.group(2)
         elif current is not None:
             state[current] += "\n" + line
-    return {name: parse(value) for name, value in state.items()}
+    return {name: parse_or_text(value) for name, value in state.items()}

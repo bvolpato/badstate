@@ -23,6 +23,11 @@ def test_state_with_values_on_several_lines():
     assert parse_state("only = 4") == {"only": 4}
 
 
+def test_a_value_that_is_not_expanded_stays_text():
+    state = parse_state("/\\ a = <<{1} \\X {2}>>\n/\\ b = 1")
+    assert state == {"a": "<<{1} \\X {2}>>", "b": 1}
+
+
 def test_trace_names_steps_from_act():
     messages = [
         ("2217", '1: <Initial predicate>\n/\\ n = 0\n/\\ act = [name |-> "Init", actor |-> ""]'),

@@ -1,4 +1,4 @@
-"""TLA+ models, checked with TLC.
+"""TLA+ models, checked with TLC. everystate, a checker in Rust, can check the same models.
 
 Config: `module`, `constants`, `invariants`, `properties`, `spec` or `init`/`next`, `deadlock`,
 `view`, `symmetry`, `constraint`, `workers`, `heap_mb`, `wall_s`, and `extra` modules.
@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 from .. import toolchains
-from ..protocol import JobSpec, Limits, Result, Step
+from ..protocol import JobInput, JobSpec, Limits, Result, Step
 from ..records import Outcome, Trace, TraceStep
 from ..tlavalue import parse_state
 from .base import Cell, Context, Engine, stem, unfinished
@@ -22,6 +22,7 @@ SUCCESS, STATS, DEPTH = "2193", "2199", "2194"
 INVARIANT, INITIAL_INVARIANT, DEADLOCK, TEMPORAL = "2110", "2107", "2114", "2116"
 ACTION_PROPERTY = "2112"
 STATE, STUTTERING, BACK_TO_STATE = "2217", "2218", "2122"
+HEAP_MB = 1024
 
 
 def constant(value: Any) -> str:
@@ -120,15 +121,20 @@ def build_trace(messages: list[tuple[str, str]], templates: dict[str, str]) -> T
 class TlcEngine(Engine):
     name = "tlc"
 
-    def job(self, context: Context, cell: Cell) -> JobSpec:
+    def prepared(self, context: Context, cell: Cell) -> list[JobInput]:
+        """The files of a question. Every checker receives the same files."""
         config = cell.config
         module = config["module"]
         name = stem(module)
         inputs = [context.input(module, f"{name}.tla")]
         inputs += [context.input(item, item.rsplit("/", 1)[-1]) for item in config.get("extra", [])]
         inputs.append(context.text_input(f"{name}.cfg", config_text(config)))
+        return inputs
+
+    def job(self, context: Context, cell: Cell) -> JobSpec:
+        config, name = cell.config, stem(cell.config["module"])
         workers = int(config.get("workers", 1))
-        heap = int(config.get("heap_mb", 1024))
+        heap = int(config.get("heap_mb", HEAP_MB))
         java = ["{tool:jre}/bin/java", "-XX:+UseParallelGC", f"-Xmx{heap}m"]
         # TLC unpacks its standard modules into the temporary directory.
         java += ["-Djava.io.tmpdir={job}/.tmp", "-cp"]
@@ -138,8 +144,8 @@ class TlcEngine(Engine):
         if "simulate" in config:
             flags += ["-simulate", f"num={config['simulate']}", "-seed", str(config["seed"])]
         return JobSpec(
-            engine="tlc",
-            inputs=inputs,
+            engine=self.name,
+            inputs=self.prepared(context, cell),
             tools=["jre", "tla2tools"],
             tool_versions={key: toolchains.version(key) for key in ("jre", "tla2tools")},
             steps=[Step(argv=[*java, *tlc, *flags, f"{name}.tla"])],
@@ -148,10 +154,36 @@ class TlcEngine(Engine):
             ),
         )
 
+    def others(self, context: Context, cell: Cell) -> dict[str, JobSpec]:
+        config, name = cell.config, stem(cell.config["module"])
+        # A random run visits other states than TLC, so there is nothing to compare.
+        if "simulate" in config:
+            return {}
+        workers = int(config.get("workers", 1))
+        heap = int(config.get("heap_mb", HEAP_MB))
+        # everystate keeps all states in memory and has no limit of its own. The limit of the shell
+        # ends it before the host has no memory left. macOS does not have that limit.
+        memory = 2 * heap + 2048
+        limit = f'ulimit -v {memory * 1024} 2>/dev/null; exec "$0" "$@"'
+        command = ["sh", "-c", limit, "{tool:everystate}/everystate", "-tool"]
+        flags = ["-workers", str(workers), "-config", f"{name}.cfg", f"{name}.tla"]
+        spec = JobSpec(
+            engine=self.name,
+            inputs=self.prepared(context, cell),
+            tools=["everystate"],
+            tool_versions={"everystate": toolchains.version("everystate")},
+            needs=["linux"] if heap > 2 * HEAP_MB else [],
+            steps=[Step(argv=[*command, *flags])],
+            limits=Limits(wall_s=int(config.get("wall_s", 600)), cpus=workers, memory_mb=memory),
+        )
+        return {"everystate": spec}
+
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
         early = unfinished(result)
         if early:
             return early
+        # Both checkers write the same messages.
+        checker = "everystate" if "everystate" in result.tools else "TLC"
         text = context.read(result, "step0.stdout")
         messages = [(code, body) for code, _, body in MESSAGE.findall(text)]
         bodies = dict(messages)
@@ -180,7 +212,7 @@ class TlcEngine(Engine):
             return Outcome(
                 verdict="refuted",
                 strength="bounded",
-                summary=f"TLC reached a state that breaks {violated}{count}.",
+                summary=f"{checker} reached a state that breaks {violated}{count}.",
                 stats=stats,
                 trace=trace,
             )
@@ -188,7 +220,7 @@ class TlcEngine(Engine):
             return Outcome(
                 verdict="holds",
                 strength="bounded",
-                summary=f"TLC explored all {stats.get('distinct', '?')} states in the bounds.",
+                summary=f"{checker} explored all {stats.get('distinct', '?')} states in the bounds.",
                 stats=stats,
             )
         # SANY writes parse errors between the messages, so remove the markers and keep all text.
@@ -196,7 +228,7 @@ class TlcEngine(Engine):
         tail = plain[-2500:] + context.read(result, "step0.stderr")[-500:]
         return Outcome(
             verdict="inconclusive",
-            summary="TLC did not finish the search.",
+            summary=f"{checker} did not finish the search.",
             stats=stats,
             detail=tail[-3000:],
         )

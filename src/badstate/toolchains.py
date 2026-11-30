@@ -5,11 +5,15 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from .canon import sha256
+
 PINS = Path(__file__).with_name("toolchains.toml")
 
 
 # Tools that one system pins in its `tools.toml`, such as a released binary of the system.
 _extra: dict[str, Any] = {}
+# Builds on this machine that replace a pin for one command.
+_local: dict[str, Any] = {}
 
 
 @cache
@@ -18,7 +22,22 @@ def _base() -> dict[str, Any]:
 
 
 def pins() -> dict[str, Any]:
-    return {**_base(), **_extra}
+    return {**_base(), **_extra, **_local}
+
+
+def use_build(name: str, binary: Path, os_name: str, arch: str) -> None:
+    """Replace a pinned tool with one local program, until this process ends."""
+    digest = sha256(binary.read_bytes())
+    _local[name] = {
+        "version": f"local-{digest[:12]}",
+        f"{os_name}-{arch}": {
+            "url": binary.resolve().as_uri(),
+            "sha256": digest,
+            "kind": "file",
+            "filename": name,
+            "post": [["chmod", "755", f"{{tool}}/{name}"]],
+        },
+    }
 
 
 def register(path: Path) -> None:

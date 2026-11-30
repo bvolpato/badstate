@@ -8,7 +8,7 @@ module reads one event per step. TLC reports a deadlock at the first event that 
 import json
 from typing import Any
 
-from ..protocol import JobSpec, Result
+from ..protocol import JobInput, Result
 from ..records import Outcome
 from .base import Cell, Context
 from .tlc import TlcEngine, constant
@@ -39,19 +39,14 @@ class TraceEngine(TlcEngine):
         events, _ = read_log(context.system.file(cell.config["events"]).read_text())
         return None if events else "the log has no events"
 
-    def job(self, context: Context, cell: Cell) -> JobSpec:
+    def prepared(self, context: Context, cell: Cell) -> list[JobInput]:
         config = {**cell.config, "deadlock": True}
         events, _ = read_log(context.system.file(config["events"]).read_text())
         for change in config.get("mutate", []):
             events = mutate(events, change)
-        job = super().job(context, Cell(cell.check, cell.variant, cell.role, config, cell.extra))
+        question = Cell(cell.check, cell.variant, cell.role, config, cell.extra)
         module = trace_module(events, config["fields"])
-        return job.model_copy(
-            update={
-                "engine": "trace",
-                "inputs": [*job.inputs, context.text_input("TraceData.tla", module)],
-            }
-        )
+        return [*super().prepared(context, question), context.text_input("TraceData.tla", module)]
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
         outcome = super().interpret(context, cell, result)

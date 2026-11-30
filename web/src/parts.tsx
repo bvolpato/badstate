@@ -7,7 +7,7 @@ const LOOK: Record<string, { tone: string; icon: string; label: string }> = {
   partial: { tone: "warning", icon: "◐", label: "partly checked" },
   inconclusive: { tone: "warning", icon: "?", label: "inconclusive" },
   vacuous: { tone: "serious", icon: "!", label: "vacuous" },
-  conflict: { tone: "serious", icon: "!", label: "hosts disagree" },
+  conflict: { tone: "serious", icon: "!", label: "runs disagree" },
   "unproven-control": { tone: "warning", icon: "◐", label: "control missing" },
   "not-run": { tone: "muted", icon: "○", label: "not run" },
   open: { tone: "muted", icon: "○", label: "open" },
