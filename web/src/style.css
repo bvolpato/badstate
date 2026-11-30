@@ -240,3 +240,4 @@ textarea { width: 100%; max-width: 800px; }
 .state.wide { max-width: 900px; } .state.wide td { font-size: 15px; }
 @media (max-width: 900px) { .scene, .pair, .versus { grid-template-columns: minmax(0, 1fr); } .sure { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sure div:nth-child(3) { border-left: 0; } .sure div:nth-child(n + 3) { border-top: 1px solid var(--rule); } .row { grid-template-columns: minmax(0, 1fr); gap: 6px; } .cards { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: no-preference) { .beat .what, .rails i.on::after, .card, .system { transition: background 0.15s, border-color 0.15s; } }
+article { overflow-wrap: break-word; } .exhibit figcaption, .anchors, .system .faint, .meta { overflow-wrap: anywhere; } .tabs button { max-width: 100%; text-align: left; overflow-wrap: anywhere; } .statechart .scroll { max-width: 100%; }
