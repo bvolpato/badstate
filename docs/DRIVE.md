@@ -23,7 +23,8 @@ Run these commands in the directory of the ledger.
 **With a headless agent.** Each call costs money, so you name the agent and the limit:
 
 ```sh
-badstate drive project --agent claude --calls 20
+badstate drive owner/project "can a job run twice?" --agent claude   # from nothing to a page
+badstate drive project --agent claude --calls 20                     # go on
 badstate drive project --show           # print the next prompt, and call nothing
 ```
 
@@ -35,7 +36,22 @@ badstate drive project --show           # print the next prompt, and call nothin
 badstate step
 ```
 
-Read the result with `badstate status`, or open the pages with `badstate serve`.
+Read the result with `badstate status`, or open the pages with `badstate serve`. `badstate serve ~/badstate` shows all ledgers of that folder.
+
+## The page
+
+`drive` ends with `report.html` in the ledger: one file with every problem and every promise. `badstate report` writes it at any time. It can hold findings that nobody may know yet, so send it to nobody before you decide that.
+
+| Part | Comes from |
+| --- | --- |
+| Headline, severity, scenario, repair, limits | `explain/ID.yaml`, with a reference for each sentence |
+| Steps with lanes | The trace of a checker, or `steps` of a harness |
+| Chart of states | `badstate chart`, for a TLA+ check with `chart`. It is a picture, and not evidence |
+| Tables, code, and charts of the real code | `exhibits` of a harness |
+| Lines of the code | The pinned source |
+| Counterproof | The controls, with the settings and the lines that they change |
+
+No text on the page can change a verdict.
 
 ## The steps
 
@@ -48,7 +64,8 @@ Read the result with `badstate status`, or open the pages with `badstate serve`.
 | Surprise | Breaker | The model is corrected, or the fault is reproduced on the pinned source |
 | Reading | Reader, a separate call | The formal statement means what the sentence says |
 | Second host | badstate | Two hosts agree, if there are two |
-| Explanation | Explainer | Each sentence has a reference |
+| Explanation | Explainer | It has a headline, a scenario, and limits, and each sentence has a reference |
+| Charts | badstate | Each model with `chart` has its picture |
 
 A step that gives no progress three times goes to you.
 
@@ -76,5 +93,5 @@ Keep the ledger private. A refuted claim about code is a finding, and [FIXES.md]
 ## Limits
 
 - A model is only as good as the reading of the code. The readers and the checks on code exist for that reason.
-- Rust builds with its dependencies. In other languages, a check on code needs files that build without a network, so the modeler slices them out. Go, Node, Python, and a C compiler are available.
+- Rust and Go build with their dependencies, from their lock files. Java runs with released jars that the system pins. In other languages, a check on code needs files that build without a network, so the modeler slices them out. Node, Python, and a C compiler are available.
 - Leads are a search for words. They are hints, and not evidence.

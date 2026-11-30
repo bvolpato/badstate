@@ -108,6 +108,13 @@ class Control(Record):
     set: dict[str, Any] = Field(default_factory=dict)
 
 
+class Chart(Record):
+    """How to draw the states of a model: states with the same values of these variables are one node."""
+
+    by: list[str]
+    title: str = ""
+
+
 class Check(Record):
     id: str
     title: str
@@ -123,6 +130,8 @@ class Check(Record):
     bounds: str = ""
     assumptions: list[str] = Field(default_factory=list)
     narrate: dict[str, str] = Field(default_factory=dict)
+    # A picture of the model. It is not evidence, so it is not part of a job or of a review.
+    chart: Chart | None = None
     # `CLAIM/CHECK` of a trace check. Without its support, the subject is only `model`.
     validated_by: str = ""
 
@@ -148,10 +157,29 @@ class Sentence(Record):
 
 
 class Explanation(Record):
+    """A result in plain words. It adds no evidence, and it cannot change a verdict."""
+
     claim: str
     author: str
     summary: list[Sentence]
     next: list[Sentence] = Field(default_factory=list)
+    # One line that a person understands without the code.
+    headline: str = ""
+    # How bad a refuted claim is for a user. A claim that holds has none.
+    severity: Literal["", "critical", "high", "medium", "low"] = ""
+    # Who sees what, and when.
+    impact: str = ""
+    # The scenario, one beat per sentence, in the order of time.
+    story: list[Sentence] = Field(default_factory=list)
+    # What repairs the fault, and which run shows that.
+    fix: list[Sentence] = Field(default_factory=list)
+    # What the result does not show.
+    limits: list[Sentence] = Field(default_factory=list)
+
+    @property
+    def sentences(self) -> list[Sentence]:
+        """Every sentence that needs a reference."""
+        return [*self.summary, *self.story, *self.fix]
 
 
 class Review(Record):
@@ -202,6 +230,42 @@ class Obligation(Record):
     error: str = ""
 
 
+class ChartNode(Record):
+    id: str
+    title: str = ""
+    note: str = ""
+    tone: Literal["plain", "start", "good", "bad", "muted"] = "plain"
+
+
+class ChartEdge(Record):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    from_: str = Field(alias="from")
+    to: str
+    label: str = ""
+    tone: Literal["plain", "good", "bad", "muted"] = "plain"
+
+
+class Exhibit(Record):
+    """Something to look at: a table, code, or a chart of states. It is an illustration of a run."""
+
+    kind: Literal["table", "code", "states", "text"]
+    title: str
+    # Two exhibits with the sides `expected` and `actual` are shown next to each other.
+    side: Literal["", "expected", "actual"] = ""
+    note: str = ""
+    # table: `wrong` has [row, column] pairs, counted from 0.
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    wrong: list[list[int]] = Field(default_factory=list)
+    # code and text: `marks` has line numbers, counted from 1.
+    language: str = ""
+    text: str = ""
+    marks: list[int] = Field(default_factory=list)
+    # states
+    nodes: list[ChartNode] = Field(default_factory=list)
+    edges: list[ChartEdge] = Field(default_factory=list)
+
+
 class Outcome(Record):
     verdict: Verdict
     strength: Strength | None = None
@@ -209,6 +273,7 @@ class Outcome(Record):
     stats: dict[str, Any] = Field(default_factory=dict)
     trace: Trace | None = None
     counterexample: dict[str, Any] | None = None
+    exhibits: list[Exhibit] | None = None
     obligation: Obligation | None = None
     detail: str = ""
 

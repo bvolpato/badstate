@@ -11,44 +11,27 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import snapshot
+from . import onefile, snapshot
 from .ledger import Ledger
 from .public import public_claim, public_index
 from .queue import Queue
+from .shelf import Shelf
 from .steering import add_note
 
-STATIC = Path(__file__).with_name("static")
+STATIC = onefile.STATIC
 
 
-def build_app(root: Path) -> Starlette:
-    cache: dict[str, object] = {}
-
-    def stamp() -> tuple:
-        """A cheap fingerprint of the ledger, so that an unchanged ledger is not read again."""
-        newest, count = 0, 0
-        for path in (root / "systems").rglob("*"):
-            if path.is_file():
-                newest, count = max(newest, path.stat().st_mtime_ns), count + 1
-        return newest, count
-
-    def load() -> tuple[Ledger, dict]:
-        key = stamp()
-        if cache.get("key") != key:
-            ledger = Ledger(root)
-            cache.update(key=key, value=(ledger, snapshot.statuses(ledger)))
-        return cache["value"]
+def build_app(*roots: Path) -> Starlette:
+    shelf = Shelf(list(roots))
 
     def index(_request: Request) -> Response:
-        ledger, found = load()
-        return JSONResponse(snapshot.index(ledger, found, live=True))
+        return JSONResponse(shelf.index(live=True))
 
     def claim(request: Request) -> Response:
-        _, found = load()
-        slug, claim_id = request.path_params["slug"], request.path_params["claim"]
-        status = found.get(slug, {}).get(claim_id)
-        if status is None:
+        found = shelf.find(request.path_params["slug"], request.path_params["claim"])
+        if found is None:
             return JSONResponse({"error": "no such claim"}, status_code=404)
-        return JSONResponse(snapshot.claim_detail(slug, status))
+        return JSONResponse(snapshot.claim_detail(request.path_params["slug"], found[1], code=True))
 
     def live(_request: Request) -> Response:
         queue = Queue()
@@ -68,11 +51,13 @@ def build_app(root: Path) -> Starlette:
         if request.headers.get("x-badstate") != "1":
             return JSONResponse({"error": "missing header"}, status_code=403)
         body = json.loads(await request.body())
-        ledger, _ = load()
         try:
-            note = add_note(
-                ledger, str(body["ref"]), str(body["action"]), str(body.get("text", ""))
-            )
+            reference = str(body["ref"])
+            slug = reference.partition("/")[0]
+            ledgers = [ledger for ledger, _ in shelf.all() if slug in ledger.systems]
+            if not ledgers:
+                raise ValueError(f"no system has the name {slug!r}")
+            note = add_note(ledgers[0], reference, str(body["action"]), str(body.get("text", "")))
         except (KeyError, ValueError) as error:
             return JSONResponse({"error": str(error)}, status_code=400)
         return JSONResponse(note)
@@ -109,8 +94,20 @@ class HostGuard:
         await self.app(scope, receive, send)
 
 
-def serve(root: Path, port: int) -> None:
-    uvicorn.run(build_app(root), host="127.0.0.1", port=port, log_level="warning")
+def serve(roots: list[Path], port: int) -> None:
+    uvicorn.run(build_app(*roots), host="127.0.0.1", port=port, log_level="warning")
+
+
+def report(roots: list[Path]) -> str:
+    """One HTML file with every page in it. It works without a server."""
+    shelf = Shelf(roots)
+    data: dict[str, object] = {"data/index.json": {**shelf.index(live=True), "live": False}}
+    for _, statuses in shelf.all():
+        for slug, claims in statuses.items():
+            for claim_id, status in claims.items():
+                detail = snapshot.claim_detail(slug, status, code=True)
+                data[f"data/claims/{slug}/{claim_id}.json"] = detail
+    return onefile.build(data)
 
 
 def export(root: Path, target: Path, only: set[str] | None = None) -> int:

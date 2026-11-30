@@ -12,7 +12,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from . import agents, intake, server, snapshot, steps
+from . import agents, charts, intake, server, snapshot, steps
 from . import compare as comparison
 from . import drive as driver
 from . import fixes as fix_ledger
@@ -23,9 +23,9 @@ from . import wins as win_ledger
 from .blobs import BlobStore
 from .engines import Context
 from .engines.trace import read_log
-from .hosts import Host, Worker, load_hosts
+from .hosts import Host, Worker, down_hosts, load_hosts
 from .ledger import Ledger, LedgerError
-from .paths import bundled_examples, checkout, repo_root
+from .paths import bundled_examples, checkout, repo_root, use_ledger
 from .privacy import audit, scan
 from .published import verdict_problems
 from .queue import Queue
@@ -33,11 +33,14 @@ from .records import Review
 from .runner import ALL, MAIN, code_digests
 from .runner import resume as resume_work
 from .runner import run as run_work
+from .shelf import find_roots
 from .status import CheckStatus, next_actions, system_status
 from .steering import add_note, read_notes, standing
 
 # Checkers that can contradict a verdict. See `Engine.others`.
 OTHERS = ("everystate",)
+# The page that `drive` leaves in a ledger. Git does not follow it.
+REPORT = "report.html"
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 console = Console(width=None if sys.stdout.isatty() else 180)
 COLORS = {
@@ -116,6 +119,10 @@ def pick_hosts(names: str, systems: list) -> dict[str, Host]:
         if len(local) < len(chosen):
             console.print("[dim]A folder is a source, so only this machine runs. See --hosts.[/]")
         return local
+    down = [alias for alias in chosen if alias in down_hosts()]
+    if down and len(down) < len(chosen):
+        console.print(f"[dim]No answer a short time ago, so not used: {', '.join(down)}[/]")
+        return {alias: host for alias, host in chosen.items() if alias not in down}
     return chosen
 
 
@@ -204,6 +211,24 @@ def compare(
         f"{found.agree} agree, {len(found.disputes)} disagree, {len(found.open)} without an answer"
     )
     raise typer.Exit(1 if found.disputes else 0)
+
+
+@app.command()
+def chart(
+    references: Annotated[list[str] | None, typer.Argument()] = None,
+    hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
+    force: Annotated[bool, typer.Option(help="Draw again even if a chart is fresh.")] = False,
+):
+    """Draw the states of each TLA+ model that has `chart`. A chart is a picture, not evidence."""
+    ledger = open_ledger()
+    targets = select(ledger, references or [])
+    chosen = pick_hosts(hosts, [system for system, _ in targets])
+    written = charts.build(
+        ledger, targets, chosen, force, lambda line: console.print(f"[dim]{line}[/]")
+    )
+    for path in written:
+        console.print(path.relative_to(ledger.root).as_posix(), highlight=False)
+    console.print(f"{len(written)} charts")
 
 
 @app.command("resume")
@@ -446,6 +471,7 @@ def drive(
     target: Annotated[
         str, typer.Argument(help="A system of this ledger, an address, or a folder.")
     ],
+    question: Annotated[str, typer.Argument(help="What you want to know, in your words.")] = "",
     agent: Annotated[
         str, typer.Option(help="claude or codex. Each call costs money, so nothing is the default.")
     ] = "",
@@ -453,7 +479,6 @@ def drive(
     claims: Annotated[int, typer.Option(help="How many claims to write at the start.")] = 3,
     model: Annotated[str, typer.Option(help="A model of the agent.")] = "",
     hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
-    focus: Annotated[str, typer.Option(help="What you want to know, in your words.")] = "",
     ledger: Annotated[Path | None, typer.Option(help="Where the ledger is, or becomes.")] = None,
     show: Annotated[bool, typer.Option(help="Print the next prompt, and call nothing.")] = False,
 ):
@@ -462,9 +487,10 @@ def drive(
     if root != bundled_examples() and (root / "systems" / target / "system.yaml").exists():
         slug = target
     else:
-        found = intake.start(target, ledger, focus=focus)
+        found = intake.start(target, ledger, focus=question)
         show_started(found)
         root, slug = found.root, found.system.slug
+    use_ledger(root)
     chosen = pick_hosts(hosts, [Ledger(root).systems[slug]])
     if show:
         opened = Ledger(root)
@@ -487,11 +513,26 @@ def drive(
         say=lambda line: console.print(line, highlight=False, markup=False),
     )
     console.print(f"\n{report.calls} calls. {report.stopped}", highlight=False, markup=False)
+    draw(Ledger(root), slug, chosen)
+    page = root / REPORT
+    page.write_text(server.report([root]))
     show_summary(root, slug)
     for line in report.notes:
         console.print(f"[yellow]look at[/] {escape(line)}", highlight=False)
     console.print(f"[dim]Prompts and replies: {report.logs}[/]", highlight=False)
-    console.print(f"[dim]cd {root} && {own_command()} serve[/]", highlight=False, soft_wrap=True)
+    console.print(f"The page: {page}", highlight=False, soft_wrap=True)
+    console.print(
+        f"[dim]Or: cd {root} && {own_command()} serve[/]", highlight=False, soft_wrap=True
+    )
+
+
+def draw(ledger: Ledger, slug: str, hosts: dict[str, Host]) -> None:
+    """Draw the charts that are missing. A chart that fails changes no result."""
+    try:
+        targets = select(ledger, [slug])
+        charts.build(ledger, targets, hosts, log=lambda line: console.print(f"[dim]{line}[/]"))
+    except Exception as error:
+        console.print(f"[yellow]no charts:[/] {escape(str(error))}", highlight=False)
 
 
 @app.command()
@@ -754,10 +795,31 @@ def lint():
 
 
 @app.command("serve")
-def serve_command(port: int = 8642):
+def serve_command(
+    folders: Annotated[
+        list[Path] | None, typer.Argument(help="Ledgers, or a folder that has ledgers.")
+    ] = None,
+    port: int = 8642,
+):
     """Open the pages at http://127.0.0.1:8642. Only this machine can reach them."""
+    roots = find_roots(folders or [])
+    for root in roots:
+        console.print(f"[dim]{root}[/]", highlight=False)
     console.print(f"http://127.0.0.1:{port}")
-    server.serve(repo_root(), port)
+    server.serve(roots, port)
+
+
+@app.command("report")
+def report_command(
+    folders: Annotated[
+        list[Path] | None, typer.Argument(help="Ledgers, or a folder that has ledgers.")
+    ] = None,
+    out: Annotated[Path, typer.Option(help="The HTML file to write.")] = Path("badstate.html"),
+):
+    """Write one HTML file with every problem and every proof. It can hold private findings."""
+    roots = find_roots(folders or [])
+    out.expanduser().write_text(server.report(roots))
+    console.print(f"{out} has {len(roots)} ledgers. It can hold findings that nobody may know yet.")
 
 
 @app.command("export")

@@ -18,6 +18,10 @@ You are the brain. Workers only run jobs. Read [EVIDENCE.md](EVIDENCE.md) before
 - Write plain sentences. Put one idea in each sentence.
 - Do not file an issue or a pull request in another project without approval from the person. Then follow [FIXES.md](FIXES.md), and take the text from `badstate pr`.
 
+## Words for a person
+
+Write `explain/ID.yaml` for a reader who does not know the code: headline, impact, story, limits, and for a refuted claim also severity and fix. The page shows these words first. Do not exaggerate, and do not leave out what a run did not show.
+
 ## Wins
 
 - Propose a win as `wins/W-NNN.yaml`. Say what it means, what it does not show, and what earlier work exists.

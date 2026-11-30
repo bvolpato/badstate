@@ -2,7 +2,7 @@
 
 A harness prints one line: `BADSTATE {"verdict": ..., "strength": ..., "cases": ...}`. A refuted
 verdict also has `counterexample`, and can have `steps` for the trace viewer. Each step has
-`action`, `actor`, `text`, and `state`.
+`action`, `actor`, `text`, and `state`. Each verdict can have `exhibits`: tables, code, and charts.
 """
 
 import json
@@ -73,6 +73,7 @@ def reported(data: dict[str, Any]) -> Outcome:
         summary=data["summary"],
         stats={key: data[key] for key in ("cases", "seed", "executions") if key in data},
         counterexample=data.get("counterexample"),
+        exhibits=data.get("exhibits"),
         trace=trace,
     )
 
@@ -89,7 +90,11 @@ class PythonEngine(Engine):
 
     `pinned` (true, or a list of paths) unpacks the pinned source, and `slice` copies and patches
     named files of it. The harness receives their directory as `--source=PATH`. A harness can build
-    and drive a program in any language whose compiler is a tool.
+    and drive a program in any language whose compiler is a tool. `overlay` adds files of the system
+    to the source, such as a test of a package.
+
+    `modules` fetches the Go modules that `packages` need, and checks each against `go.sum`. The
+    harness then receives `--cache=PATH`, and it builds without a network.
     """
 
     name = "python"
@@ -102,9 +107,22 @@ class PythonEngine(Engine):
         homes = [f"--{name}={{tool:{name}}}" for name in config.get("tools", [])]
         inputs = [context.input(name, name.rsplit("/", 1)[-1]) for name in names]
         source = source_inputs(context, config)
+        source += [
+            context.input(name, f"src/{target}")
+            for target, name in config.get("overlay", {}).items()
+        ]
         if source:
             inputs += source
             homes.append("--source={job}/src")
+        steps, cache = [], None
+        modules = config.get("modules")
+        if modules:
+            steps.append(fetch_modules(modules))
+            pinned = context.system.system.source
+            cache = "go-" + digest([pinned.repo, pinned.commit, toolchains.version("go")])
+            homes.append("--cache={cache}")
+        # A job from before these settings keeps its ID.
+        limits = {key: int(config[key]) for key in ("cpus", "memory_mb") if key in config}
         return JobSpec(
             engine="python",
             inputs=inputs,
@@ -112,16 +130,43 @@ class PythonEngine(Engine):
             tool_versions={name: toolchains.version(name) for name in tools},
             needs=config.get("needs", []),
             steps=[
+                *steps,
                 Step(
                     argv=["{tool:python}/bin/python3", script, *arguments(config), *homes],
                     env={"PYTHONHASHSEED": "0"},
-                )
+                ),
             ],
-            limits=Limits(wall_s=int(config.get("wall_s", 600))),
+            limits=Limits(wall_s=int(config.get("wall_s", 600)), **limits),
+            cache=cache,
         )
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
         return report(context, result)
+
+
+def fetch_modules(modules: dict[str, Any]) -> Step:
+    """Download what some Go packages need. `go list` reads packages, and runs none of their code."""
+    return Step(
+        argv=[
+            *("{tool:go}/bin/go", "-C", f"src/{modules.get('dir', '.')}", "list", "-deps", "-test"),
+            *(["-tags", modules["tags"]] if modules.get("tags") else []),
+            *modules["packages"],
+        ],
+        env={
+            "GOMODCACHE": "{cache}/mod",
+            "GOCACHE": "{cache}/build",
+            "GOPATH": "{cache}/path",
+            "GOENV": "off",
+            "GOFLAGS": "-mod=readonly -modcacherw",
+            "GOPROXY": "https://proxy.golang.org",
+            "GOTOOLCHAIN": "local",
+            "GOWORK": "off",
+            "CGO_ENABLED": "0",
+            **modules.get("env", {}),
+        },
+        net="host",
+        timeout_s=1800,
+    )
 
 
 COPY = 'for try in 1 2 3 4 5 6 7 8 9; do cp "$1" program && exit 0; sleep 0.3; done; exit 1'
@@ -240,7 +285,13 @@ class CargoEngine(Engine):
 
 def pinned_input(context: Context, config: dict[str, Any]) -> JobInput:
     paths = config["pinned"] if isinstance(config["pinned"], list) else []
-    sha = context.blobs.put(pinned_archive(context, config.get("commit", ""), paths))
+    commit = config.get("commit", "")
+    source = context.system.system.source
+    key = digest([source.repo, commit or source.commit, paths or source.include])
+    sha = context.blobs.named(key)
+    if not sha:
+        sha = context.blobs.put(pinned_archive(context, commit, paths))
+        context.blobs.name(key, sha)
     return JobInput(path="src", sha256=sha, unpack=True)
 
 

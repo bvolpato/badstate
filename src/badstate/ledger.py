@@ -87,7 +87,7 @@ class SystemDir:
         directory = self.path / "attempts" / attempt.claim
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{attempt.attempt_id}.json"
-        data = attempt.model_dump(mode="json", exclude_none=True)
+        data = attempt.model_dump(mode="json", exclude_none=True, by_alias=True)
         path.write_text(json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
         return path
 

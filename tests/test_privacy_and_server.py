@@ -37,4 +37,4 @@ def test_the_server_rejects_other_names_and_other_sites(repo):
     body = {"ref": "a/b", "action": "note", "text": "x"}
     assert client.post("/api/steer", json=body).status_code == 403
     allowed = client.post("/api/steer", json=body, headers={"x-badstate": "1"})
-    assert allowed.status_code == 400 and "claims match" in allowed.json()["error"]
+    assert allowed.status_code == 400 and "no system has the name" in allowed.json()["error"]

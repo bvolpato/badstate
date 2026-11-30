@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from .canon import sha256
+
 
 def _base(variable: str, default: str) -> Path:
     path = Path(os.environ.get(variable) or Path.home() / default) / "badstate"
@@ -21,8 +23,11 @@ def data_dir() -> Path:
 
 
 def state_dir() -> Path:
-    """The job queue and the event log."""
-    return _base("XDG_STATE_HOME", ".local/state")
+    """The job queue and the event log of one ledger. Two ledgers can run at the same time."""
+    name = sha256(str(repo_root()).encode())[:16]
+    path = _base("XDG_STATE_HOME", ".local/state") / "ledgers" / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def repo_root() -> Path:
@@ -37,6 +42,11 @@ def repo_root() -> Path:
         if (parent / "systems").is_dir():
             return parent
     return bundled_examples()
+
+
+def use_ledger(root: Path) -> None:
+    """Make this the ledger of this process."""
+    os.environ["BADSTATE_LEDGER"] = str(root)
 
 
 def bundled_examples() -> Path:

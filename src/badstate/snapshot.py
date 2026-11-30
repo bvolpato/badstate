@@ -4,13 +4,17 @@ index.json                     systems, claim summaries, next actions, runs, not
 claims/<slug>/<claim>.json     one claim with its checks, files, attempts, and traces
 """
 
+import subprocess
 import time
 from typing import Any
 
 from . import __version__
 from .blobs import BlobStore
+from .charts import read_chart
 from .days import day_of
 from .engines import Context
+from .engines.harness import mirror_path
+from .intake import read_leads
 from .ledger import Ledger
 from .published import win_rows
 from .records import Explanation
@@ -19,6 +23,8 @@ from .steering import read_notes
 from .wins import all_wins, ordered
 
 MAX_FILE = 200_000
+# Lines of source that one place in the code shows.
+MAX_EXCERPT = 46
 
 
 def statuses(ledger: Ledger, only: set[str] | None = None) -> dict[str, dict[str, ClaimStatus]]:
@@ -32,6 +38,7 @@ def statuses(ledger: Ledger, only: set[str] | None = None) -> dict[str, dict[str
 
 def claim_summary(slug: str, status: ClaimStatus) -> dict[str, Any]:
     claim = status.claim
+    told = status.system.explanations.get(claim.id)
     return {
         "ref": f"{slug}/{claim.id}",
         "id": claim.id,
@@ -44,6 +51,10 @@ def claim_summary(slug: str, status: ClaimStatus) -> dict[str, Any]:
         "finding": status.finding,
         "surprise": status.surprise,
         "dead": claim.dead,
+        "headline": told.headline if told else "",
+        "severity": told.severity if told and status.verdict == "refuted" else "",
+        "impact": told.impact if told else "",
+        "shape": shape(status),
         "evidence": [
             {
                 "check": check.check.id,
@@ -56,13 +67,88 @@ def claim_summary(slug: str, status: ClaimStatus) -> dict[str, Any]:
                 "review": check.review.verdict
                 if check.review and not check.review_stale
                 else ("stale" if check.review else "none"),
+                "cases": cases(check),
             }
             for check in status.checks
         ],
     }
 
 
-def cell_data(cell: CellStatus) -> dict[str, Any]:
+def shape(status: ClaimStatus) -> dict[str, Any] | None:
+    """The lanes of a counterexample, for a small picture. A run of the code comes first."""
+    checks = sorted(status.checks, key=lambda check: check.subject != "code")
+    for check in checks:
+        for cell in check.of_role("main"):
+            trace = cell.best.outcome.trace if cell.best else None
+            if cell.verdict == "refuted" and trace and trace.steps:
+                lanes = trace.actors or [""]
+                return {
+                    "lanes": len(lanes),
+                    "steps": [
+                        lanes.index(step.actor) if step.actor in lanes else 0
+                        for step in trace.steps
+                    ],
+                    "bad": bool(trace.violated),
+                }
+    return None
+
+
+def cases(check: CheckStatus) -> int:
+    """How many states or cases the main runs of a check looked at."""
+    total = 0
+    for cell in check.of_role("main"):
+        stats = cell.best.outcome.stats if cell.best else {}
+        found = stats.get("distinct", stats.get("cases", stats.get("executions", 0)))
+        total += found if isinstance(found, int) else 0
+    return total
+
+
+def changes(check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
+    """What a control changes: settings, and lines of the source."""
+    main, mine = check.check.config, cell.cell.config
+    if cell.cell.role != "control":
+        return {}
+    before, after = main.get("constants", {}), mine.get("constants", {})
+    patch = mine.get("slice", {}).get("patch", [])
+    old = main.get("slice", {}).get("patch", [])
+    commit = mine.get("slice", {}).get("commit") or mine.get("commit", "")
+    return {
+        "constants": [
+            {"name": key, "before": before.get(key), "after": value}
+            for key, value in after.items()
+            if before.get(key) != value
+        ],
+        "patch": [item for item in patch if item not in old],
+        "undone": [item for item in old if item not in patch],
+        "commit": commit if commit != main.get("commit", "") else "",
+    }
+
+
+def excerpt(status: ClaimStatus, file: str, lines: str) -> dict[str, Any] | None:
+    """The lines of the pinned source that a claim names, with a few lines around them."""
+    source = status.system.system.source
+    first, _, last = lines.partition("-")
+    path = mirror_path(source.repo)
+    if not (source.commit and path.exists() and first.isdigit()):
+        return None
+    shown = subprocess.run(
+        ["git", "-C", str(path), "show", f"{source.commit}:{file}"], capture_output=True
+    )
+    if shown.returncode != 0:
+        return None
+    rows = shown.stdout.decode(errors="replace").splitlines()
+    start, end = int(first), int(last) if last.isdigit() else int(first)
+    begin, stop = max(1, start - 3), min(len(rows), end + 3, start + MAX_EXCERPT)
+    return {
+        "file": file,
+        "lines": lines,
+        "first": begin,
+        "marks": [start, min(end, stop)],
+        "text": "\n".join(rows[begin - 1 : stop]),
+    }
+
+
+def cell_data(status: ClaimStatus, check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
     best = cell.best
     return {
         "variant": cell.cell.variant,
@@ -75,6 +161,10 @@ def cell_data(cell: CellStatus) -> dict[str, Any]:
         "stale": cell.stale,
         "refusal": cell.refusal,
         "job_id": cell.job_id,
+        "changes": changes(check, cell),
+        "chart": read_chart(status.system, status.claim.id, check.check.id, cell)
+        if check.check.chart
+        else None,
         "attempts": [
             {
                 "attempt_id": item.attempt_id,
@@ -89,7 +179,9 @@ def cell_data(cell: CellStatus) -> dict[str, Any]:
             }
             for item in cell.attempts
         ],
-        "outcome": best.outcome.model_dump(mode="json", exclude_none=True) if best else None,
+        "outcome": best.outcome.model_dump(mode="json", exclude_none=True, by_alias=True)
+        if best
+        else None,
     }
 
 
@@ -113,7 +205,8 @@ def check_files(status: ClaimStatus, check: CheckStatus) -> list[dict[str, str]]
     return files
 
 
-def claim_detail(slug: str, status: ClaimStatus) -> dict[str, Any]:
+def claim_detail(slug: str, status: ClaimStatus, code: bool = False) -> dict[str, Any]:
+    """Everything about one claim. `code` adds lines of the pinned source."""
     explanation = status.system.explanations.get(status.claim.id)
     return {
         **claim_summary(slug, status),
@@ -124,6 +217,11 @@ def claim_detail(slug: str, status: ClaimStatus) -> dict[str, Any]:
         },
         "why": status.claim.why,
         "anchors": [item.model_dump() for item in status.claim.anchors],
+        "excerpts": [
+            found
+            for item in (status.claim.anchors if code else [])
+            if (found := excerpt(status, item.file, item.lines))
+        ],
         "checks": [
             {
                 "id": check.check.id,
@@ -143,7 +241,8 @@ def claim_detail(slug: str, status: ClaimStatus) -> dict[str, Any]:
                 "review_stale": check.review_stale,
                 "statement_digest": status.system.statement_digest(status.claim, check.check),
                 "files": check_files(status, check),
-                "cells": [cell_data(cell) for cell in check.cells],
+                "chart": check.check.chart.model_dump() if check.check.chart else None,
+                "cells": [cell_data(status, check, cell) for cell in check.cells],
                 "obligations": check.check.config.get("obligations", []),
             }
             for check in status.checks
@@ -247,6 +346,7 @@ def index(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]], live: bool) 
                 "title": item.system.title,
                 "kind": item.system.kind,
                 "summary": item.system.summary,
+                "question": read_leads(item).get("focus", "") if live else "",
                 "source": item.system.source.model_dump(),
                 "atlas": item.system.atlas.model_dump(by_alias=True),
                 "claims": [claim_summary(slug, status) for status in found[slug].values()],
@@ -267,8 +367,8 @@ def reference_errors(
     """Each reference of an explanation must point at something that exists."""
     errors = []
     checks = {check.check.id: check for check in status.checks}
-    for sentence in [*explanation.summary, *explanation.next]:
-        if not sentence.refs and sentence in explanation.summary:
+    for sentence in [*explanation.sentences, *explanation.next, *explanation.limits]:
+        if not sentence.refs and sentence in explanation.sentences:
             errors.append(f"no reference: {sentence.text[:60]!r}")
         for reference in sentence.refs:
             kind, _, rest = reference.partition(":")

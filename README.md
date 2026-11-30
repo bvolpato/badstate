@@ -47,12 +47,19 @@ BADSTATE_LEDGER=badstate-results uv run badstate status
 
 ```sh
 uv tool install --editable .              # once, so that `badstate` works in every directory
-badstate start owner/project         # or an address, or a folder such as ~/code/my-service
-cd ~/badstate/project
-badstate drive project --agent claude    # a headless agent takes each step. Each call costs money
-badstate step                             # or print the next step for your own agent
-badstate serve                            # the claims, the traces, and the evidence
+badstate drive owner/project "can a job run twice?" --agent claude    # each call costs money
 ```
+
+This one command pins the source, makes a private ledger in `~/badstate/project`, and lets a headless agent take each step. It ends with one page, `report.html`. Instead of a repository on GitHub, you can name an address or a folder.
+
+```sh
+badstate start ~/code/my-service          # only the pin and the leads
+badstate step                             # print the next step, for your own agent
+badstate serve ~/badstate                 # the pages of all your ledgers
+badstate report --out page.html           # the same pages as one file
+```
+
+The page of a problem tells the scenario in plain words, step by step. It shows a chart of all states with the way to the bad one, what should happen next to what happens, the lines of the code, and the counterproof: the same check with a repair, which passes. The page of a promise that holds shows which changes would break it.
 
 `start` pins the source, and makes a private ledger outside of it. The agent writes the atlas, the claims, and the models. badstate runs the checks and returns the result, until each claim has a verdict that counts. [docs/DRIVE.md](docs/DRIVE.md) says what the agent can do, and what leaves your machine.
 

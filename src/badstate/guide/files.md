@@ -77,6 +77,17 @@ A claim that turns out to be about a wrong model, or that repeats another, gets 
 ```yaml
 claim: JQ-001
 author: explainer
+headline: "Two workers can run the same job"   # one line, without names from the code
+severity: high             # critical, high, medium, or low. Only if the claim is refuted
+impact: >-
+  Who sees what, and when. Two sentences at most.
+story:                     # the scenario, 3 to 7 beats in the order of time
+  - {text: "Ana and Bo both ask for work at the same moment.", refs: ["step:model/control:no-lock#2"]}
+  - {text: "Both see that job 7 is free.", refs: ["step:model/control:no-lock#3"]}
+fix:                       # what repairs it, and the run that shows that
+  - {text: "With the lock, no order of steps breaks the rule.", refs: ["check:model"]}
+limits:                    # what the result does not show
+  - {text: "Only two workers were checked.", refs: []}
 summary:
   - {text: "Two workers never hold one job.", refs: ["check:model"]}
   - {text: "Without the lock, both take it in step 4.", refs: ["step:model/control:no-lock#4"]}
@@ -84,4 +95,4 @@ next:
   - {text: "Nobody checked what happens if the store loses a write.", refs: []}
 ```
 
-Each sentence of `summary` needs a reference that exists: `check:CHECK`, `cell:CHECK/VARIANT`, `step:CHECK/VARIANT#N`, `obligation:CHECK/ID`, `claim:ID`, or `source:FILE#LINES`. The main run has the variant `main`, or `N=2` with a matrix. A control has the variant `control:ID`. Use `step:` only for a run that has a trace.
+Each sentence of `summary`, `story`, and `fix` needs a reference that exists: `check:CHECK`, `cell:CHECK/VARIANT`, `step:CHECK/VARIANT#N`, `obligation:CHECK/ID`, `claim:ID`, or `source:FILE#LINES`. The main run has the variant `main`, or `N=2` with a matrix. A control has the variant `control:ID`. Use `step:` only for a run that has a trace.

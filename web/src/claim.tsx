@@ -46,7 +46,7 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
       <p className="meta">
         <Badge verdict={claim.verdict} />
         {claim.finding && <Badge verdict="refuted" label="finding: reproduced on code" />}
-        <span>{claim.id}</span><span>{claim.kind}</span><span>origin: {claim.origin}</span>
+        <span>{claim.id}</span><span>{claim.kind}</span><span>origin: {claim.origin}</span><a href={`#/r/${claim.ref}`}>the story</a>
       </p>
       <blockquote><Prose text={claim.statement} /></blockquote>
       <p className="why"><Prose text={claim.why} /></p>

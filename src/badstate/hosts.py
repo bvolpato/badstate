@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -76,6 +77,36 @@ def load_hosts(path: Path | None = None) -> dict[str, Host]:
     return {alias: host for alias, host in hosts.items() if host.enabled}
 
 
+# A host that did not answer is left out for this time, so that it does not delay each run.
+DOWN_S = 1200
+
+
+def down_file() -> Path:
+    return data_dir() / "down.json"
+
+
+def down_hosts() -> dict[str, float]:
+    """Hosts that did not answer a short time ago."""
+    try:
+        found = json.loads(down_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return {alias: at for alias, at in found.items() if time.time() - at < DOWN_S}
+
+
+def note_answer(alias: str, answered: bool) -> None:
+    found = down_hosts()
+    if answered == (alias not in found):
+        return
+    if answered:
+        found.pop(alias)
+    else:
+        found[alias] = time.time()
+    part = down_file().with_suffix(f".{os.getpid()}")
+    part.write_text(json.dumps(found))
+    part.replace(down_file())
+
+
 class Worker:
     """A client for the worker on one host."""
 
@@ -124,6 +155,15 @@ class Worker:
 
     def bootstrap(self) -> dict[str, Any]:
         """Install this version of the worker. Other versions stay, for attempts in progress."""
+        try:
+            facts = self._bootstrap()
+        except TransportError:
+            note_answer(self.host.alias, False)
+            raise
+        note_answer(self.host.alias, True)
+        return facts
+
+    def _bootstrap(self) -> dict[str, Any]:
         content = WORKER.read_bytes()
         if self.host.transport == "local":
             target = Path(self.script)

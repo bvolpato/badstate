@@ -322,7 +322,7 @@ def make_ledger(root: Path) -> None:
         if not (root / "CLAUDE.md").exists():
             os.symlink("AGENTS.md", root / "CLAUDE.md")
     if not (root / ".gitignore").exists():
-        (root / ".gitignore").write_text(f"{SOURCES}/\n")
+        (root / ".gitignore").write_text(f"{SOURCES}/\n/report.html\n")
     inside = subprocess.run(["git", "-C", str(root), "rev-parse"], capture_output=True)
     if inside.returncode != 0:
         run_git("init", "-q", str(root))

@@ -69,4 +69,6 @@ AtMostOnce == runs <= 1
       - {id: no-lock, title: "Without the lock, the job runs twice", set: {constants: {Lock: false}}}
 ```
 
-`narrate` belongs to the check, next to `config`. For a liveness property, write fairness into `Spec`, and do not use `view` or `symmetry`.
+`chart: {title: "Who has the job", by: [owner, runs]}` next to `config` draws the states of the model: all states with the same values of these variables become one node. Choose one or two variables with at most 12 combined values, so that the path to the bad state can be seen.
+
+`narrate` belongs to the check, next to `config`. Write one plain sentence for each action, without names from the code. For a liveness property, write fairness into `Spec`, and do not use `view` or `symmetry`.

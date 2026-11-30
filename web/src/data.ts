@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
 import type { ClaimDetail, Index, Source } from "./types";
 
+// A report is one file, and it has its data inside.
+export const HELD = typeof window === "undefined" ? undefined
+  : (window as unknown as { __BADSTATE__?: Record<string, unknown> }).__BADSTATE__;
+
 async function load<T>(path: string): Promise<T> {
+  if (HELD) {
+    if (!(path in HELD)) throw new Error(`${path}: not in this file`);
+    return HELD[path] as T;
+  }
   const response = await fetch(path, { cache: "no-store" });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json();

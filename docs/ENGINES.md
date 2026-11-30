@@ -12,6 +12,8 @@ To make a counterexample readable, give the model a variable `act`, a record wit
 
 Distribution: each matrix point and each control is one job. Split a large model with a matrix over its constants.
 
+`chart` names one or two variables. `badstate chart` then runs the same question again, lets TLC write the graph of all states, and joins the states with the same values of these variables. The result is in `charts/` with the ID of the job that it shows. A chart is a picture. It is not part of a job, of a review, or of a verdict.
+
 ### A second checker (experimental)
 
 [everystate](https://github.com/mattzcarey/everystate) is a checker for TLA+ in Rust. It reads the same files as TLC and writes the same messages, so it can check every TLA+ model and every trace. It is young and its support here is experimental. It runs only if you ask for it.
@@ -67,6 +69,12 @@ The file states the negation of the claim. `unsat` means that the claim holds.
 A script checks real code and prints one line: `BADSTATE {"verdict": ..., "strength": ..., "summary": ...}`. A script can also print `steps` for the trace viewer. `tools` adds pinned programs, such as a released binary, Go, or Node.
 
 `pinned` gives the script the pinned source, and `slice` gives it single files. A `patch` in a control edits them. So a script can build and test a program in any of these languages, and a control can remove a guard from the real code. `badstate guide python` has an example.
+
+`modules` downloads the Go modules that some packages need. The step is `go list`, which runs no code of a package, and Go checks each module against `go.sum`. Then the harness builds and runs without a network. `overlay` adds files of the system to the source, such as a test inside a package.
+
+`jdk` is a pinned tool for Java. A system pins released jars in its `tools.toml`.
+
+`exhibits` are tables, code, and charts of states for the page of the claim. They illustrate a run. A harness whose exhibits badstate cannot read gives no verdict.
 
 ## Rust (`cargo`)
 

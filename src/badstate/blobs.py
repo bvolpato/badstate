@@ -16,6 +16,20 @@ class BlobStore:
     def path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
 
+    def named(self, key: str) -> str:
+        """The blob that an earlier call made for a key, if it is still here."""
+        path = self.root / "named" / key
+        sha = path.read_text() if path.is_file() else ""
+        return sha if sha and self.has(sha) else ""
+
+    def name(self, key: str, sha: str) -> None:
+        """Remember what is slow to make, such as an archive of a large source."""
+        path = self.root / "named" / key
+        path.parent.mkdir(exist_ok=True)
+        part = path.with_suffix(f".{os.getpid()}")
+        part.write_text(sha)
+        os.replace(part, path)
+
     def has(self, sha: str) -> bool:
         return self.path(sha).exists()
 

@@ -5,10 +5,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .blobs import BlobStore
 from .canon import sha256
-from .controller import Controller
+from .controller import Busy, Controller
 from .engines import ENGINES, Cell, Context
 from .hosts import Host, load_hosts
 from .ledger import Ledger, SystemDir
@@ -133,11 +134,24 @@ def run(
     if by_job:
         controller = Controller(hosts or load_hosts(), queue, blobs, log)
         try:
-            counts = controller.run(run_id, collect)
+            counts = when_free(lambda: controller.run(run_id, collect), log)
         finally:
             collect()
             save_events(queue, run_id)
     return RunReport(run_id, written, reused, refused, counts)
+
+
+def when_free(work: Callable[[], Any], log: Callable[[str], None]) -> Any:
+    """Run the controller. One ledger has one controller, so a second run waits for the first."""
+    told = False
+    while True:
+        try:
+            return work()
+        except Busy:
+            if not told:
+                log("another run of this ledger is in progress, waiting")
+            told = True
+            time.sleep(2)
 
 
 def code_digests() -> dict[str, str]:

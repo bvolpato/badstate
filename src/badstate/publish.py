@@ -65,7 +65,9 @@ def explained_claims(status: ClaimStatus) -> list[str]:
     """Claims that an explanation names must exist next to it."""
     explanation = status.system.explanations.get(status.claim.id)
     names = []
-    for sentence in [*explanation.summary, *explanation.next] if explanation else []:
+    for sentence in (
+        [*explanation.sentences, *explanation.next, *explanation.limits] if explanation else []
+    ):
         for reference in sentence.refs:
             kind, _, rest = reference.partition(":")
             if kind == "claim":
@@ -137,7 +139,9 @@ def copy_attempts(claims: list[ClaimStatus], win: Win, target: Path) -> list[Pat
         for check in status.checks:
             for cell in check.cells:
                 for attempt in cell.conclusive:
-                    records.append(attempt.model_dump(mode="json", exclude_none=True))
+                    records.append(
+                        attempt.model_dump(mode="json", exclude_none=True, by_alias=True)
+                    )
                     places.append(target / "systems" / status.system.slug / "attempts")
     day = datetime(win.date.year, win.date.month, win.date.day, tzinfo=UTC).timestamp()
     public = public_attempts(records, slug_of(win), day)

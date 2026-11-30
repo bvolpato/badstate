@@ -6,12 +6,15 @@ export type Verdict =
 
 export interface Evidence {
   check: string; engine: string; subject: string; verdict: Verdict; strength: string | null;
-  confirmations: number; controls: string; review: string;
+  confirmations: number; controls: string; review: string; cases?: number;
 }
+export type Severity = "" | "critical" | "high" | "medium" | "low";
+/** The steps of a counterexample as numbers of lanes, for a small picture. */
+export interface Shape { lanes: number; steps: number[]; bad: boolean }
 export interface ClaimSummary {
   ref: string; id: string; title: string; statement: string; kind: string; origin: string;
   depends_on: string[]; verdict: Verdict; finding: boolean; surprise: boolean; dead: string;
-  evidence: Evidence[];
+  evidence: Evidence[]; headline?: string; severity?: Severity; impact?: string; shape?: Shape | null;
 }
 export interface Anchor { file: string; lines: string }
 export interface Source { type: string; repo: string; commit: string; path: string }
@@ -30,7 +33,7 @@ export interface Lab {
   checks: string[]; points: LabPoint[];
 }
 export interface System {
-  slug: string; title: string; kind: string; summary: string; source: Source; atlas: Atlas;
+  slug: string; title: string; kind: string; summary: string; question?: string; source: Source; atlas: Atlas;
   claims: ClaimSummary[]; labs: Lab[];
 }
 export interface RunAttempt {
@@ -63,14 +66,30 @@ export interface ObligationResult {
   id: string; statement: string; proved: boolean; uses: string[]; type: string; axioms: string[];
   control: boolean; file: string; error: string;
 }
+export interface Exhibit {
+  kind: "table" | "code" | "states" | "text"; title: string; side: "" | "expected" | "actual"; note: string;
+  columns: string[]; rows: unknown[][]; wrong: number[][]; language: string; text: string; marks: number[];
+  nodes: { id: string; title: string; note: string; tone: string }[];
+  edges: { from: string; to: string; label: string; tone: string }[];
+}
+export interface ChartData {
+  by: string[]; title: string; states: number; moves: number;
+  nodes: { id: string; values: Record<string, string>; states: number; start: boolean; bad?: boolean; steps?: number[] }[];
+  edges: { from: string; to: string; actions: Record<string, number>; steps?: number[] }[];
+}
+export interface Edit { file: string; find: string; replace: string }
+export interface Changes {
+  constants?: { name: string; before: unknown; after: unknown }[]; patch?: Edit[]; undone?: Edit[]; commit?: string;
+}
+export interface Excerpt { file: string; lines: string; first: number; marks: [number, number]; text: string }
 export interface Outcome {
   verdict: Verdict; strength?: string; summary: string; stats: Record<string, unknown>;
-  trace?: Trace; counterexample?: Record<string, unknown>; obligation?: ObligationResult; detail: string;
+  trace?: Trace; counterexample?: Record<string, unknown>; exhibits?: Exhibit[]; obligation?: ObligationResult; detail: string;
 }
 export interface Cell {
   variant: string; role: "main" | "control" | "obligation"; title: string; expect: Verdict;
   point: Record<string, string>; verdict: Verdict; hosts: string[]; stale: number; refusal: string;
-  job_id: string; outcome: Outcome | null;
+  job_id: string; outcome: Outcome | null; changes?: Changes; chart?: ChartData | null;
   attempts: {
     attempt_id: string; run_id: string; host: string; platform: string; sandbox: string;
     wall_ms: number; started: number; verdict: Verdict; tools: Record<string, string>;
@@ -81,7 +100,7 @@ export interface Check {
   expected: boolean; strength: string | null; confirmations: number; controls: string;
   bounds: string; assumptions: string[]; validated_by: string; review_stale: boolean;
   review: { reader: string; author: string; verdict: string; notes: string } | null;
-  statement_digest: string;
+  statement_digest: string; chart?: { by: string[]; title: string } | null;
   files: { path: string; role: string; text: string }[];
   cells: Cell[];
   obligations: { id: string; statement: string; uses?: string[]; file: string; control?: boolean }[];
@@ -89,6 +108,9 @@ export interface Check {
 export interface Sentence { text: string; refs: string[] }
 export interface ClaimDetail extends ClaimSummary {
   system: { slug: string; title: string; source: Source };
-  why: string; anchors: Anchor[]; checks: Check[];
-  explanation: { author: string; summary: Sentence[]; next: Sentence[] } | null;
+  why: string; anchors: Anchor[]; excerpts?: Excerpt[]; checks: Check[];
+  explanation: {
+    author: string; summary: Sentence[]; next: Sentence[]; headline?: string; severity?: Severity; impact?: string;
+    story?: Sentence[]; fix?: Sentence[]; limits?: Sentence[];
+  } | null;
 }

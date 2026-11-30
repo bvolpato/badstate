@@ -14,7 +14,7 @@ from .blobs import BlobStore
 from .engines import Context
 from .intake import SOURCES, prefix, read_leads
 from .ledger import Ledger, LedgerError, SystemDir
-from .records import Claim
+from .records import Claim, Explanation
 from .snapshot import reference_errors
 from .status import CheckStatus, ClaimStatus, claim_status
 
@@ -74,6 +74,15 @@ def guides() -> list[str]:
 def first_line(error: Exception) -> str:
     text = str(error).strip() or type(error).__name__
     return text if isinstance(error, LedgerError) else f"{type(error).__name__}: {text}"
+
+
+def untold(explanation: Explanation, status: ClaimStatus) -> list[str]:
+    """What a person who does not know the code still needs."""
+    wanted = ["headline", "impact", "story", "limits"]
+    if status.verdict == "refuted":
+        wanted += ["severity", "fix"]
+    missing = [name for name in wanted if not getattr(explanation, name)]
+    return [f"It has no {', '.join(missing)}."] if missing else []
 
 
 class Planner:
@@ -145,6 +154,7 @@ class Planner:
             # `badstate lint` checks references to other claims.
             own = reference_errors(explanation, status, found)
             errors = [item for item in own if "'claim:" not in item]
+            errors += untold(explanation, status)
         if errors:
             yield self.agent(
                 "explainer",
@@ -269,8 +279,8 @@ class Planner:
         return (
             f"Write the checks of {claim.id}: the files in `models/`, `proofs/`, `harness/`, or `smt/` of "
             f"`{self.base}`, and `checks` in `claims/{claim.id}.yaml`. If the claim is about an order of steps, make a "
-            "TLA+ model. If the code can run here without its dependencies, also add a check with `subject: code` that "
-            "runs the pinned source. One good check is better than two weak ones. Each check needs a control that fails "
+            "TLA+ model, with `narrate` and `chart`. If the code can run here, also add a check with `subject: code` that "
+            "runs the pinned source, with `exhibits` for a person to look at. One good check is better than two weak ones. Each check needs a control that fails "
             "because of exactly the rule that the claim depends on. State every bound and every assumption."
         )
 

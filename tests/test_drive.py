@@ -190,6 +190,10 @@ class Script:
             "claim": "AP-001",
             "author": "explainer",
             "summary": [{"text": "It counts.", "refs": ["check:code"]}],
+            "headline": "The counter counts",
+            "impact": "Nobody sees a wrong number.",
+            "story": [{"text": "One goes to two.", "refs": ["check:code"]}],
+            "limits": [{"text": "Only one number."}],
         }
         return self.write("explain/AP-001.yaml", yaml.safe_dump(record))
 
@@ -268,6 +272,16 @@ def test_an_agent_takes_each_step_once(started):
     )
     assert status.verdict == "holds" and status.checks[0].controls == "passed"
     assert status.checks[0].review.verdict == "faithful"
+
+
+def test_an_explanation_without_a_story_goes_back(started):
+    agent = Script(started)
+    agent.explainer = lambda: agent.write(
+        "explain/AP-001.yaml",
+        "claim: AP-001\nauthor: e\nsummary: [{text: It counts., refs: [check:code]}]\n",
+    )
+    report, _ = run(started, agent)
+    assert "no headline, impact, story, limits" in report.stopped
 
 
 def test_the_calls_are_a_limit(started):
