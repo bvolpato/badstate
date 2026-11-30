@@ -23,6 +23,9 @@ from .status import cell_status
 # The checker that makes verdicts, or every checker of a check.
 MAIN, ALL = "main", "all"
 
+# A run that the person only wanted to see. The ledger never takes its results.
+TRIAL = "try"
+
 
 @dataclass
 class Work:
@@ -98,7 +101,7 @@ def run(
     """Run what has no result yet. Without `record`, the ledger stays as it is."""
     blobs = BlobStore()
     work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
-    run_id = time.strftime("run-%Y%m%d-%H%M%S")
+    run_id = time.strftime(("run" if record else TRIAL) + "-%Y%m%d-%H%M%S")
     queue = Queue(queue_path)
     queue.note_code(run_id, code_digests())
     if record and not force and adopt(queue, work):
@@ -254,7 +257,8 @@ def adopt(queue: Queue, work: list[Work], run_id: str = "") -> int:
         for row in queue.recorded_for(item.spec.job_id):
             # One result per host is enough, unless the person asks for one run.
             wanted = row["run_id"] == run_id if run_id else row["host"] not in hosts
-            if row["attempt_id"] in known or not wanted:
+            trial = row["run_id"].startswith(TRIAL)
+            if row["attempt_id"] in known or not wanted or trial:
                 continue
             result = Result(**json.loads(row["result"]))
             attempt = build_attempt(item, dict(row), result, row["run_id"])
