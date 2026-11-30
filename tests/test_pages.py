@@ -92,8 +92,13 @@ def test_a_chart_of_another_job_is_not_shown(home):
     path.parent.mkdir(parents=True)
     path.write_text('{"job": "before"}')
     assert charts.read_chart(system, "X-001", "model", cell) is None
-    path.write_text('{"job": "now"}')
-    assert charts.read_chart(system, "X-001", "model", cell) == {"job": "now"}
+    path.write_text('{"job": "now", "by": ["pc"], "nodes": [{"id": "n0"}]}')
+    assert charts.read_chart(system, "X-001", "model", cell)["nodes"]
+    # A graph with too many nodes is not shown, and not tried again with the same variables.
+    path.write_text('{"job": "now", "by": ["pc"], "nodes": []}')
+    assert charts.read_chart(system, "X-001", "model", cell) is None
+    assert charts.settled(system, "X-001", "model", cell, ["pc"])
+    assert not charts.settled(system, "X-001", "model", cell, ["n"])
 
 
 def test_a_folder_of_ledgers_is_one_page(home):

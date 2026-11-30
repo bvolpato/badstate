@@ -53,7 +53,19 @@ def read_chart(system: SystemDir, claim_id: str, check_id: str, cell: CellStatus
         data = json.loads(path.read_text())
     except ValueError:
         return None
-    return data if data.get("job") == cell.job_id else None
+    return data if data.get("job") == cell.job_id and data.get("nodes") else None
+
+
+def settled(
+    system: SystemDir, claim_id: str, check_id: str, cell: CellStatus, by: list[str]
+) -> bool:
+    """A chart of these files exists, or an earlier try found that it has too many nodes."""
+    path = chart_path(system, claim_id, check_id, cell.cell.variant)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return data.get("job") == cell.job_id and data.get("by") == by
 
 
 def graph_job(context: Context, cell: CellStatus, by: list[str]) -> JobSpec:
@@ -92,7 +104,7 @@ def wanted(
                 if not cell.conclusive:
                     continue
                 states = cell.conclusive[-1].outcome.stats.get("distinct", 0)
-                fresh = read_chart(system, claim.id, check.check.id, cell)
+                fresh = settled(system, claim.id, check.check.id, cell, chart.by)
                 if states <= MAX_STATES and (force or not fresh):
                     spec = graph_job(context, cell, chart.by)
                     found.append(Wanted(system, claim, check, cell, spec))
@@ -168,17 +180,19 @@ def build(
         if graph is None:
             log(f"{where}: no chart")
             continue
+        chart = item.check.check.chart
         if len(graph["nodes"]) > MAX_NODES:
             log(f"{where}: {len(graph['nodes'])} nodes are too many, choose other variables")
-            continue
-        chart = item.check.check.chart
+            # Remember it, so that the next call does not try again.
+            graph = {**graph, "nodes": [], "edges": []}
         best = item.cell.conclusive[-1].outcome
         walk(graph, chart.by, best.trace if best.verdict == "refuted" else None)
         path = chart_path(item.system, item.claim.id, item.check.check.id, item.cell.cell.variant)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {"job": item.cell.job_id, "by": chart.by, "title": chart.title, **graph}
         path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
-        written.append(path)
+        if graph["nodes"]:
+            written.append(path)
     return written
 
 
