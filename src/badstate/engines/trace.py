@@ -36,12 +36,12 @@ class TraceEngine(TlcEngine):
     name = "trace"
 
     def refuse(self, context: Context, cell: Cell) -> str | None:
-        events, _ = read_log(context.system.file(cell.config["events"]).read_text())
+        events, _ = read_log(context.system.read(cell.config["events"]).decode())
         return None if events else "the log has no events"
 
     def prepared(self, context: Context, cell: Cell) -> list[JobInput]:
         config = {**cell.config, "deadlock": True}
-        events, _ = read_log(context.system.file(config["events"]).read_text())
+        events, _ = read_log(context.system.read(config["events"]).decode())
         for change in config.get("mutate", []):
             events = mutate(events, change)
         question = Cell(cell.check, cell.variant, cell.role, config, cell.extra)

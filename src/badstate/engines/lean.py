@@ -98,7 +98,7 @@ class LeanEngine(Engine):
 
     def refuse(self, context: Context, cell: Cell) -> str | None:
         for item in self._items(cell):
-            words = forbidden(context.system.file(item["file"]).read_text())
+            words = forbidden(context.system.read(item["file"]).decode())
             if words:
                 return f"{item['file']} uses {', '.join(words)}"
         return None

@@ -39,7 +39,7 @@ class Context:
     published: Published | None = None
 
     def input(self, name: str, path: str | None = None) -> JobInput:
-        data = self.system.file(name).read_bytes()
+        data = self.system.read(name)
         return JobInput(path=path or name, sha256=self.blobs.put(data))
 
     def text_input(self, path: str, text: str) -> JobInput:

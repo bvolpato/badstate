@@ -11,7 +11,9 @@ This repository is the engine of badstate. It is public. It has no findings: res
 | `src/badstate/{controller,queue,runner,protocol}.py` | Jobs and machines |
 | `src/badstate/{ledger,records,status}.py` | Files, and how they become verdicts |
 | `src/badstate/{wins,publish,published,public}.py` | What may leave a private ledger, and the results repository |
-| `src/badstate/roles/` | Prompts for agents |
+| `src/badstate/{intake,leads}.py` | A repository or a folder becomes a pinned system |
+| `src/badstate/{steps,drive}.py` | What comes next, and an agent that does it |
+| `src/badstate/roles/`, `src/badstate/guide/` | Prompts for agents, and the formats that they need |
 | `web/src/` | The pages. `web/site/` is the website |
 | `examples/` | A small ledger without records |
 

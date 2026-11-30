@@ -5,7 +5,8 @@ You are the brain. Workers only run jobs. Read [EVIDENCE.md](EVIDENCE.md) before
 ## Start
 
 1. Run `badstate next`. Notes and questions from the person come first.
-2. Run `badstate brief <role> <claim>` for the role that you take. Roles: cartographer, miner, modeler, breaker, reader, explainer, prover.
+2. For a source that is new, run `badstate step` and do what it prints. [DRIVE.md](DRIVE.md) has the steps. `badstate guide` has the formats.
+3. Run `badstate brief <role> <claim>` for the role that you take. Roles: cartographer, miner, modeler, breaker, reader, explainer, prover.
 
 ## Rules
 

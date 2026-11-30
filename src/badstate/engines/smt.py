@@ -21,7 +21,7 @@ class SmtEngine(Engine):
             f"(define-const {name} {sort} {value})"
             for name, (sort, value) in config.get("defines", {}).items()
         ]
-        body = context.system.file(config["file"]).read_text()
+        body = context.system.read(config["file"]).decode()
         show = " ".join(config.get("show", []))
         tail = "(check-sat)\n" + (f"(get-value ({show}))\n" if show else "")
         text = "(set-option :produce-models true)\n" + "\n".join([*defines, body, tail])

@@ -79,7 +79,7 @@ def claim_files(system: SystemDir, status: ClaimStatus) -> list[str]:
     for check in status.checks:
         names += system.covered_files(check.check)
         names += [item["file"] for item in check.check.config.get("obligations", [])]
-        if check.check.config.get("tools"):
+        if check.check.config.get("tools") and system.file("tools.toml").exists():
             names.append("tools.toml")
     return sorted(set(names))
 

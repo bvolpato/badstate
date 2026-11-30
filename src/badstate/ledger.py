@@ -13,22 +13,41 @@ from functools import cached_property
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from . import toolchains
 from .canon import digest, sha256
 from .published import Published
-from .records import Attempt, Check, Claim, Explanation, Review, System
+from .records import Attempt, Check, Claim, Explanation, Record, Review, System
 
 
 class LedgerError(Exception):
     """A file of the ledger cannot be read."""
 
 
+def shown(path: Path) -> str:
+    return f"{path.parent.parent.name}/{path.parent.name}/{path.name}"
+
+
 def read_yaml(path: Path):
     try:
         return yaml.safe_load(path.read_text())
     except yaml.YAMLError as error:
-        raise LedgerError(f"{path.parent.parent.name}/{path.parent.name}/{path.name}: {error}")
+        raise LedgerError(f"{shown(path)}: {error}")
+
+
+def read_record[T: Record](kind: type[T], path: Path) -> T:
+    """One file as a record. An error names the file and each field."""
+    data = read_yaml(path)
+    if not isinstance(data, dict):
+        raise LedgerError(f"{shown(path)}: not a mapping")
+    try:
+        return kind(**data)
+    except ValidationError as error:
+        rows = [
+            f"{'.'.join(str(part) for part in row['loc'])}: {row['msg']}" for row in error.errors()
+        ]
+        raise LedgerError(f"{shown(path)}: " + "; ".join(rows[:8]))
 
 
 class SystemDir:
@@ -37,7 +56,7 @@ class SystemDir:
 
     @cached_property
     def system(self) -> System:
-        return System(**read_yaml(self.path / "system.yaml"))
+        return read_record(System, self.path / "system.yaml")
 
     @property
     def slug(self) -> str:
@@ -46,19 +65,19 @@ class SystemDir:
     @cached_property
     def claims(self) -> dict[str, Claim]:
         paths = sorted((self.path / "claims").glob("*.yaml"))
-        claims = [Claim(**read_yaml(path)) for path in paths]
+        claims = [read_record(Claim, path) for path in paths]
         return {claim.id: claim for claim in claims}
 
     @cached_property
     def explanations(self) -> dict[str, Explanation]:
         paths = sorted((self.path / "explain").glob("*.yaml"))
-        found = [Explanation(**read_yaml(path)) for path in paths]
+        found = [read_record(Explanation, path) for path in paths]
         return {item.claim: item for item in found}
 
     @cached_property
     def reviews(self) -> list[Review]:
         paths = sorted((self.path / "reviews").glob("*.yaml"))
-        return [Review(**read_yaml(path)) for path in paths]
+        return [read_record(Review, path) for path in paths]
 
     def attempts(self, claim_id: str) -> list[Attempt]:
         paths = sorted((self.path / "attempts" / claim_id).glob("*.json"))
@@ -75,8 +94,14 @@ class SystemDir:
     def file(self, name: str) -> Path:
         path = (self.path / name).resolve()
         if self.path.resolve() not in path.parents:
-            raise ValueError(f"{self.slug}: path escapes the system: {name!r}")
+            raise LedgerError(f"{self.slug}: path escapes the system: {name!r}")
         return path
+
+    def read(self, name: str) -> bytes:
+        path = self.file(name)
+        if not path.is_file():
+            raise LedgerError(f"{self.slug}: no file {name!r}")
+        return path.read_bytes()
 
     def statement_files(self, check: Check) -> list[str]:
         """The files that say what a check means. A review covers exactly these."""
@@ -118,8 +143,8 @@ class SystemDir:
         extra = {}
         if check.validated_by:
             extra["validated_by"] = check.validated_by
-        if check.config.get("tools"):
-            extra["tools"] = sha256(self.file("tools.toml").read_bytes())
+        if check.config.get("tools") and self.file("tools.toml").exists():
+            extra["tools"] = sha256(self.read("tools.toml"))
         return digest(
             {
                 "statement": claim.statement,
@@ -127,9 +152,7 @@ class SystemDir:
                 "check": check.model_dump(mode="json", include=keep),
                 "commit": self.system.source.commit,
                 **extra,
-                "files": {
-                    name: sha256(self.file(name).read_bytes()) for name in self.covered_files(check)
-                },
+                "files": {name: sha256(self.read(name)) for name in self.covered_files(check)},
             }
         )
 

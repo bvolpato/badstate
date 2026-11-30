@@ -36,6 +36,10 @@ def repo_root() -> Path:
     for parent in [Path.cwd(), *Path.cwd().parents]:
         if (parent / "systems").is_dir():
             return parent
+    return bundled_examples()
+
+
+def bundled_examples() -> Path:
     return Path(__file__).resolve().parents[2] / "examples"
 
 

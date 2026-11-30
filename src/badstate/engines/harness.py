@@ -7,10 +7,14 @@ verdict also has `counterexample`, and can have `steps` for the trace viewer. Ea
 
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from .. import toolchains
 from ..canon import digest, sha256
+from ..ledger import LedgerError
 from ..paths import data_dir
 from ..protocol import JobInput, JobSpec, Limits, Result, Step
 from ..records import Outcome, Trace, TraceStep
@@ -31,7 +35,18 @@ def report(context: Context, result: Result) -> Outcome:
             summary="The harness gave no verdict.",
             detail=(text[-1500:] + errors[-1500:]),
         )
-    data = json.loads(rows[0].removeprefix("BADSTATE "))
+    try:
+        return reported(json.loads(rows[0].removeprefix("BADSTATE ")))
+    except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as error:
+        return Outcome(
+            verdict="inconclusive",
+            summary="The harness printed a verdict that badstate cannot read.",
+            detail=f"{type(error).__name__}: {error}\n{rows[0][:1500]}",
+        )
+
+
+def reported(data: dict[str, Any]) -> Outcome:
+    """The line of a harness as an outcome."""
     trace = None
     if data.get("steps"):
         previous: dict[str, Any] = {}
@@ -71,6 +86,10 @@ class PythonEngine(Engine):
     """Config: `script`, `extra` files, `args`, `constants` (become `--key=value`), and `tools`.
 
     A harness receives the home of each tool as `--NAME=PATH`.
+
+    `pinned` (true, or a list of paths) unpacks the pinned source, and `slice` copies and patches
+    named files of it. The harness receives their directory as `--source=PATH`. A harness can build
+    and drive a program in any language whose compiler is a tool.
     """
 
     name = "python"
@@ -81,9 +100,14 @@ class PythonEngine(Engine):
         script = config["script"].rsplit("/", 1)[-1]
         tools = ["python", *config.get("tools", [])]
         homes = [f"--{name}={{tool:{name}}}" for name in config.get("tools", [])]
+        inputs = [context.input(name, name.rsplit("/", 1)[-1]) for name in names]
+        source = source_inputs(context, config)
+        if source:
+            inputs += source
+            homes.append("--source={job}/src")
         return JobSpec(
             engine="python",
-            inputs=[context.input(name, name.rsplit("/", 1)[-1]) for name in names],
+            inputs=inputs,
             tools=tools,
             tool_versions={name: toolchains.version(name) for name in tools},
             needs=config.get("needs", []),
@@ -121,8 +145,7 @@ class CargoEngine(Engine):
         config = cell.config
         inputs = []
         if config.get("pinned"):
-            sha = context.blobs.put(pinned_archive(context, config.get("commit", "")))
-            inputs.append(JobInput(path="src", sha256=sha, unpack=True))
+            inputs.append(pinned_input(context, config))
         else:
             base = context.system.file(config["crate"])
             for path in sorted(base.rglob("*")):
@@ -215,6 +238,20 @@ class CargoEngine(Engine):
         return report(context, result)
 
 
+def pinned_input(context: Context, config: dict[str, Any]) -> JobInput:
+    paths = config["pinned"] if isinstance(config["pinned"], list) else []
+    sha = context.blobs.put(pinned_archive(context, config.get("commit", ""), paths))
+    return JobInput(path="src", sha256=sha, unpack=True)
+
+
+def source_inputs(context: Context, config: dict[str, Any]) -> list[JobInput]:
+    """The pinned source, and the files of a slice on top of it."""
+    found = [pinned_input(context, config)] if config.get("pinned") else []
+    for target, text in sliced_files(context, config).items():
+        found.append(context.text_input(f"src/{target}", text))
+    return found
+
+
 def sliced_files(context: Context, config: dict[str, Any]) -> dict[str, str]:
     """Copy named files from the pinned source, without the rest of the project.
 
@@ -228,31 +265,48 @@ def sliced_files(context: Context, config: dict[str, Any]) -> dict[str, str]:
     git = mirror(source.repo, commit := settings.get("commit", source.commit))
     found = {}
     for target, path in settings["files"].items():
-        shown = subprocess.run([*git, "show", f"{commit}:{path}"], check=True, capture_output=True)
+        shown = subprocess.run([*git, "show", f"{commit}:{path}"], capture_output=True)
+        if shown.returncode != 0:
+            raise LedgerError(f"{path}: not in the source at {commit[:12]}")
         found[target] = shown.stdout.decode()
     for edit in settings.get("patch", []):
-        text = found[edit["file"]]
+        text = found.get(edit["file"], "")
         if text.count(edit["find"]) != 1:
-            raise ValueError(f"{edit['file']}: the patch does not match exactly one place")
+            raise LedgerError(f"{edit['file']}: the patch does not match exactly one place")
         found[edit["file"]] = text.replace(edit["find"], edit["replace"])
     return found
 
 
-def pinned_archive(context: Context, commit: str = "") -> bytes:
+def pinned_archive(context: Context, commit: str = "", paths: list[str] | None = None) -> bytes:
     """The pinned source as a tar file."""
     source = context.system.system.source
     commit = commit or source.commit
     git = mirror(source.repo, commit)
-    archive = [*git, "archive", "--format=tar", commit, *source.include]
-    return subprocess.run(archive, check=True, capture_output=True).stdout
+    archive = [*git, "archive", "--format=tar", commit, "--", *(paths or source.include)]
+    done = subprocess.run(archive, capture_output=True)
+    if done.returncode != 0:
+        raise LedgerError(f"the source: {done.stderr.decode(errors='replace').strip()[-300:]}")
+    return done.stdout
+
+
+# A folder of this machine has no address. Its name stands for it, and the mirror has its content.
+FOLDER = "folder:"
+
+
+def mirror_path(repo: str) -> Path:
+    return data_dir() / "mirrors" / sha256(repo.encode())[:16]
 
 
 def mirror(repo: str, commit: str) -> list[str]:
     """A git command in a local bare mirror that has the commit."""
-    path = data_dir() / "mirrors" / sha256(repo.encode())[:16]
-    if not path.exists():
-        subprocess.run(["git", "clone", "-q", "--bare", repo, str(path)], check=True)
+    path = mirror_path(repo)
     git = ["git", "-C", str(path)]
+    if not path.exists():
+        if repo.startswith(FOLDER) or not repo:
+            raise LedgerError(f"{repo or 'the source'}: not on this machine. Run `badstate start`.")
+        subprocess.run(["git", "clone", "-q", "--bare", "--", repo, str(path)], check=True)
     if subprocess.run([*git, "cat-file", "-e", commit], capture_output=True).returncode != 0:
+        if repo.startswith(FOLDER):
+            raise LedgerError(f"{repo}: version {commit[:12]} is not on this machine")
         subprocess.run([*git, "fetch", "-q", "origin", commit], check=True)
     return git

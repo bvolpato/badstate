@@ -1,6 +1,7 @@
 """The command line. Run `badstate --help`."""
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -8,10 +9,12 @@ from typing import Annotated
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from . import agents, server, snapshot
+from . import agents, intake, server, snapshot, steps
 from . import compare as comparison
+from . import drive as driver
 from . import fixes as fix_ledger
 from . import prove as prover
 from . import publish as publisher
@@ -20,9 +23,9 @@ from . import wins as win_ledger
 from .blobs import BlobStore
 from .engines import Context
 from .engines.trace import read_log
-from .hosts import Worker, load_hosts
+from .hosts import Host, Worker, load_hosts
 from .ledger import Ledger, LedgerError
-from .paths import checkout, repo_root
+from .paths import bundled_examples, checkout, repo_root
 from .privacy import audit, scan
 from .published import verdict_problems
 from .queue import Queue
@@ -30,7 +33,7 @@ from .records import Review
 from .runner import ALL, MAIN, code_digests
 from .runner import resume as resume_work
 from .runner import run as run_work
-from .status import next_actions, system_status
+from .status import CheckStatus, next_actions, system_status
 from .steering import add_note, read_notes, standing
 
 # Checkers that can contradict a verdict. See `Engine.others`.
@@ -72,7 +75,7 @@ def status(references: Annotated[list[str] | None, typer.Argument()] = None):
     ledger = open_ledger()
     chosen = {(system.slug, claim.id) for system, claim in select(ledger, references or [])}
     table = Table(box=None, pad_edge=False)
-    for column in ("claim", "verdict", "evidence", "hosts", "controls", "title"):
+    for column in ("claim", "verdict", "evidence", "hosts", "controls", "readers", "title"):
         table.add_column(column)
     blobs = BlobStore()
     for slug, system in ledger.systems.items():
@@ -85,6 +88,7 @@ def status(references: Annotated[list[str] | None, typer.Argument()] = None):
             )
             hosts = str(min((check.confirmations for check in item.checks), default=0))
             controls = ", ".join(dict.fromkeys(check.controls for check in item.checks))
+            readers = ", ".join(dict.fromkeys(reading(check) for check in item.checks))
             color = COLORS.get(item.verdict, "white")
             flag = " !" if item.surprise else ""
             table.add_row(
@@ -93,9 +97,26 @@ def status(references: Annotated[list[str] | None, typer.Argument()] = None):
                 evidence,
                 hosts,
                 controls,
+                readers,
                 item.claim.title,
             )
     console.print(table)
+
+
+def pick_hosts(names: str, systems: list) -> dict[str, Host]:
+    """The named hosts, or all. A folder of this machine stays on it, unless hosts are named."""
+    chosen = load_hosts()
+    if names:
+        unknown = [alias for alias in names.split(",") if alias not in chosen]
+        if unknown:
+            raise typer.BadParameter(f"no host has the name {unknown[0]!r}")
+        return {alias: chosen[alias] for alias in names.split(",")}
+    if any(system.system.source.type == "folder" for system in systems):
+        local = {alias: host for alias, host in chosen.items() if host.transport == "local"}
+        if len(local) < len(chosen):
+            console.print("[dim]A folder is a source, so only this machine runs. See --hosts.[/]")
+        return local
+    return chosen
 
 
 def show_attempt(system, attempt) -> None:
@@ -124,9 +145,8 @@ def check(
     if backend not in (MAIN, ALL, *OTHERS):
         raise typer.BadParameter(f"no checker has the name {backend!r}")
     ledger = open_ledger()
-    chosen = load_hosts()
-    if hosts:
-        chosen = {alias: chosen[alias] for alias in hosts.split(",")}
+    targets = select(ledger, references or [])
+    chosen = pick_hosts(hosts, [system for system, _ in targets])
     shown = {"text": ""}
 
     def progress(counts):
@@ -137,7 +157,7 @@ def check(
 
     report = run_work(
         ledger,
-        select(ledger, references or []),
+        targets,
         hosts=chosen,
         confirm=confirm,
         force=force,
@@ -305,6 +325,181 @@ def steer(reference: str, action: str, text: str = ""):
     """Leave a note for the agents: prioritize, park, question, note, or clear."""
     note = add_note(open_ledger(), reference, action, text)
     console.print(f"{note['action']} {note['ref']}")
+
+
+def reading(check: CheckStatus) -> str:
+    if check.review is None:
+        return "none"
+    return "stale" if check.review_stale else check.review.verdict
+
+
+def own_command() -> str:
+    """How to call this program from another directory."""
+    found = shutil.which("badstate")
+    # `uv run` adds its own environment to the path, and the shell of the person does not have it.
+    if found and not Path(found).is_relative_to(sys.prefix):
+        return "badstate"
+    return str(Path(sys.prefix) / "bin" / "badstate")
+
+
+def show_started(found: intake.Started) -> None:
+    source, leads = found.system.system.source, found.leads
+    console.print(f"[bold]{found.system.slug}[/] in {found.root}", highlight=False)
+    where = source.repo if found.target.kind == "git" else "a snapshot of the folder"
+    console.print(f"source     {where} at {source.commit[:10]}", highlight=False)
+    if found.skipped:
+        console.print(
+            f"           {found.skipped} files left out: large, or they look like secrets"
+        )
+    lines = ", ".join(f"{name} {count}" for name, count in list(leads.languages.items())[:5])
+    console.print(f"code       {lines or 'none in a known language'}", highlight=False)
+    for number, item in enumerate(leads.files[:8]):
+        why = ", ".join(f"{kind} {count}" for kind, count in list(item.why.items())[:4])
+        console.print(
+            f"{'' if number else 'look at':10} {item.score:5} {escape(item.file)}  [dim]{why}[/]"
+        )
+    for number, row in enumerate(leads.fixes[:4]):
+        line = f"{row['date']} {row['subject']}"
+        console.print(f"{'' if number else 'old fixes':10} {line}", highlight=False, markup=False)
+
+
+@app.command()
+def start(
+    target: Annotated[str, typer.Argument(help="An address, owner/repository, or a folder.")],
+    ledger: Annotated[Path | None, typer.Option(help="Where the ledger is, or becomes.")] = None,
+    slug: Annotated[str, typer.Option(help="The name of the source in the ledger.")] = "",
+    revision: Annotated[str, typer.Option(help="A branch, a tag, or a full commit.")] = "",
+    path: Annotated[str, typer.Option(help="Only this part of a repository.")] = "",
+    focus: Annotated[str, typer.Option(help="What you want to know, in your words.")] = "",
+    update: Annotated[
+        bool, typer.Option(help="Pin the version of now. Results get stale.")
+    ] = False,
+):
+    """Point badstate at a repository or a folder: pin it, and show where to look first."""
+    found = intake.start(target, ledger, slug, revision, path, focus, update)
+    show_started(found)
+    name, run = found.system.slug, own_command()
+    console.print(f"\n[bold]Next[/], in {found.root}:", highlight=False)
+    for line, what in (
+        (
+            f"{run} drive {name} --agent claude",
+            "a headless agent does each step. Each call costs money",
+        ),
+        (f"{run} step {name}", "or your own agent: print the next step, and do it"),
+        (f"{run} serve", "the pages, with each claim and its trace"),
+    ):
+        console.print(f"  {line}  [dim]# {what}[/]", highlight=False, soft_wrap=True)
+
+
+def one_system(ledger: Ledger, slug: str) -> str:
+    if slug in ledger.systems:
+        return slug
+    if slug or len(ledger.systems) != 1:
+        names = ", ".join(ledger.systems) or "none"
+        raise RuntimeError(f"name one system of this ledger: {names}")
+    return next(iter(ledger.systems))
+
+
+def show_summary(root: Path, slug: str) -> None:
+    ledger = Ledger(root)
+    found = system_status(Context(ledger.systems[slug], BlobStore(), ledger.published))
+    for claim_id, item in found.items():
+        color = COLORS.get(item.verdict, "white")
+        evidence = ", ".join(
+            f"{check.check.id}: {check.strength or check.verdict} ({check.subject})"
+            for check in item.checks
+        )
+        mark = " [red]finding[/]" if item.finding else ""
+        console.print(
+            f"[{color}]{item.verdict:9}[/] {claim_id} {escape(item.claim.title)}  [dim]{evidence}[/]{mark}"
+        )
+    if any(item.finding for item in found.values()):
+        console.print("A finding stays in this ledger. Nothing was filed or published.")
+
+
+@app.command()
+def step(
+    slug: Annotated[str, typer.Argument(help="A system. Without it, the only one.")] = "",
+    claims: Annotated[int, typer.Option(help="How many claims to write at the start.")] = 3,
+):
+    """Print the next step for a source, and everything that an agent needs to do it."""
+    ledger = open_ledger()
+    slug = one_system(ledger, slug)
+    hosts = pick_hosts("", [ledger.systems[slug]])
+    found = steps.Planner(ledger, slug, len(hosts), claims, set()).next()
+    if found.kind == "done":
+        console.print("Nothing is left.")
+        show_summary(ledger.root, slug)
+    elif found.kind == "person":
+        console.print(f"A person must decide: {found.ref}, {found.why}. {found.detail}")
+    elif found.kind == "check":
+        more = f" --confirm {found.confirm}" if found.confirm > 1 else ""
+        print(f"# Next: run the checks of {found.ref}. Reason: {found.why}.\n")
+        print(f"Run: {own_command()} check {found.ref}{more}")
+    else:
+        print(f"# Next: {found.role} for {found.ref}. Reason: {found.why}.\n")
+        print(steps.prompt(ledger, found, headless=False))
+
+
+@app.command()
+def drive(
+    target: Annotated[
+        str, typer.Argument(help="A system of this ledger, an address, or a folder.")
+    ],
+    agent: Annotated[
+        str, typer.Option(help="claude or codex. Each call costs money, so nothing is the default.")
+    ] = "",
+    calls: Annotated[int, typer.Option(help="Stop after this many calls of the agent.")] = 20,
+    claims: Annotated[int, typer.Option(help="How many claims to write at the start.")] = 3,
+    model: Annotated[str, typer.Option(help="A model of the agent.")] = "",
+    hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
+    focus: Annotated[str, typer.Option(help="What you want to know, in your words.")] = "",
+    ledger: Annotated[Path | None, typer.Option(help="Where the ledger is, or becomes.")] = None,
+    show: Annotated[bool, typer.Option(help="Print the next prompt, and call nothing.")] = False,
+):
+    """Let a coding agent take each step, from an empty atlas to verdicts."""
+    root = ledger.expanduser().resolve() if ledger else repo_root()
+    if root != bundled_examples() and (root / "systems" / target / "system.yaml").exists():
+        slug = target
+    else:
+        found = intake.start(target, ledger, focus=focus)
+        show_started(found)
+        root, slug = found.root, found.system.slug
+    chosen = pick_hosts(hosts, [Ledger(root).systems[slug]])
+    if show:
+        opened = Ledger(root)
+        following = steps.Planner(opened, slug, len(chosen), claims, set()).next()
+        console.print(f"{following.kind} {following.role} {following.ref}: {following.why}")
+        if following.kind == "agent":
+            print(steps.prompt(opened, following, headless=True))
+        return
+    if agent not in driver.PRESETS:
+        names = ", ".join(driver.PRESETS)
+        raise RuntimeError(f"a call costs money, so name the agent with --agent: {names}")
+    report = driver.drive(
+        root,
+        slug,
+        chosen,
+        agent,
+        calls,
+        claims,
+        model,
+        say=lambda line: console.print(line, highlight=False, markup=False),
+    )
+    console.print(f"\n{report.calls} calls. {report.stopped}", highlight=False, markup=False)
+    show_summary(root, slug)
+    for line in report.notes:
+        console.print(f"[yellow]look at[/] {escape(line)}", highlight=False)
+    console.print(f"[dim]Prompts and replies: {report.logs}[/]", highlight=False)
+    console.print(f"[dim]cd {root} && {own_command()} serve[/]", highlight=False, soft_wrap=True)
+
+
+@app.command()
+def guide(name: Annotated[str, typer.Argument(help="Without it, all.")] = ""):
+    """Print the formats of the files, with an example for each engine."""
+    if name and name not in steps.guides():
+        raise typer.BadParameter(f"no guide has the name {name!r}: {', '.join(steps.guides())}")
+    print(steps.guide(*([name] if name else steps.guides())))
 
 
 @app.command()

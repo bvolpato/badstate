@@ -64,7 +64,9 @@ The file states the negation of the claim. `unsat` means that the claim holds.
 
 ## Python (`python`)
 
-A script checks real code and prints one line: `BADSTATE {"verdict": ..., "strength": ..., "summary": ...}`. A script can also print `steps` for the trace viewer. `tools` adds pinned programs, such as a released binary.
+A script checks real code and prints one line: `BADSTATE {"verdict": ..., "strength": ..., "summary": ...}`. A script can also print `steps` for the trace viewer. `tools` adds pinned programs, such as a released binary, Go, or Node.
+
+`pinned` gives the script the pinned source, and `slice` gives it single files. A `patch` in a control edits them. So a script can build and test a program in any of these languages, and a control can remove a guard from the real code. `badstate guide python` has an example.
 
 ## Rust (`cargo`)
 

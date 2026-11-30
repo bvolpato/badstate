@@ -43,6 +43,19 @@ git clone https://github.com/bvolpato/badstate-results
 BADSTATE_LEDGER=badstate-results uv run badstate status
 ```
 
+## Point it at a repository or a folder
+
+```sh
+uv tool install --editable .              # once, so that `badstate` works in every directory
+badstate start owner/project         # or an address, or a folder such as ~/code/my-service
+cd ~/badstate/project
+badstate drive project --agent claude    # a headless agent takes each step. Each call costs money
+badstate step                             # or print the next step for your own agent
+badstate serve                            # the claims, the traces, and the evidence
+```
+
+`start` pins the source, and makes a private ledger outside of it. The agent writes the atlas, the claims, and the models. badstate runs the checks and returns the result, until each claim has a verdict that counts. [docs/DRIVE.md](docs/DRIVE.md) says what the agent can do, and what leaves your machine.
+
 ## How it works
 
 | Part | Does |
@@ -78,7 +91,9 @@ Without configuration, jobs run on this machine. To add machines, write `~/.conf
 
 Host addresses stay in that file. The ledger, the pages, and the logs show only aliases.
 
-## Add a system
+## Add a system by hand
+
+`badstate guide` prints the format of each file, with an example for each engine.
 
 1. Create a directory for your ledger, and `systems/<slug>/system.yaml` in it, with an atlas of the parts. [The example](examples/systems/binary-search/system.yaml) shows the format.
 2. Write one claim per file in `systems/<slug>/claims/`.
@@ -90,6 +105,7 @@ A coding agent can do each step. [docs/LEDGER.md](docs/LEDGER.md) has the rules 
 
 ## Documents
 
+- [Drive](docs/DRIVE.md): from an address or a folder to verdicts.
 - [Evidence](docs/EVIDENCE.md): how results become verdicts.
 - [Engines](docs/ENGINES.md): TLA+, Lean, Z3, Python, Rust, and traces.
 - [Protocol](docs/PROTOCOL.md): how jobs reach machines and how results come back.
