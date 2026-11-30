@@ -15,7 +15,7 @@ from .days import day_of
 from .engines import Context
 from .engines.harness import mirror_path
 from .intake import read_leads
-from .ledger import Ledger
+from .ledger import Ledger, SystemDir
 from .published import win_rows
 from .records import Explanation
 from .status import CellStatus, CheckStatus, ClaimStatus, next_actions, system_status
@@ -122,6 +122,32 @@ def changes(check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
         "undone": [item for item in old if item not in patch],
         "commit": commit if commit != main.get("commit", "") else "",
     }
+
+
+def anchor_errors(system: SystemDir) -> list[str]:
+    """Places in the code that do not exist. Without a copy of the source on this machine, none."""
+    source, errors = system.system.source, []
+    path = mirror_path(source.repo)
+    if not (source.commit and path.exists()):
+        return []
+    atlas = system.system.atlas
+    places = [("atlas", item.source) for item in [*atlas.components, *atlas.actions] if item.source]
+    places += [(claim.id, item) for claim in system.claims.values() for item in claim.anchors]
+    sizes: dict[str, int | None] = {}
+    for where, place in places:
+        if place.file not in sizes:
+            shown = subprocess.run(
+                ["git", "-C", str(path), "show", f"{source.commit}:{place.file}"],
+                capture_output=True,
+            )
+            sizes[place.file] = shown.stdout.count(b"\n") + 1 if shown.returncode == 0 else None
+        size = sizes[place.file]
+        numbers = [int(item) for item in place.lines.split("-") if item.isdigit()]
+        if size is None:
+            errors.append(f"{system.slug} {where}: no file {place.file} in the source")
+        elif numbers and max(numbers) > size:
+            errors.append(f"{system.slug} {where}: {place.file} has only {size} lines")
+    return errors
 
 
 def excerpt(status: ClaimStatus, file: str, lines: str) -> dict[str, Any] | None:

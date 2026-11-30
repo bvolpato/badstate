@@ -284,3 +284,43 @@ def test_a_matrix_that_changes_no_query_is_refused(home):
     engine = ENGINES["smt"]
     assert [engine.refuse(context, cell) for cell in engine.cells(plain)] == [None]
     assert all("no effect" in engine.refuse(context, cell) for cell in engine.cells(many))
+
+
+def test_a_place_that_does_not_exist_is_an_error(home):
+    repo = home / "repo"
+    git = [
+        "git",
+        "-C",
+        str(repo),
+        "-c",
+        "user.name=a",
+        "-c",
+        "user.email=a@b",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.py").write_text("one\ntwo\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "a"], check=True)
+    commit = subprocess.run(
+        [*git, "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    root = make(home / "ledger", "a")
+    base = root / "systems" / "a"
+    source = {"type": "git", "repo": repo.as_uri(), "commit": commit}
+    (base / "system.yaml").write_text(
+        (base / "system.yaml").read_text() + f"source: {json.dumps(source)}\n"
+    )
+    claim = base / "claims" / "X-001.yaml"
+    claim.write_text(
+        claim.read_text()
+        + 'anchors: [{file: a.py, lines: "1-2"}, {file: a.py, lines: "90-99"}, {file: b.py}]\n'
+    )
+    # Nothing is fetched to look at a place.
+    assert snapshot.anchor_errors(SystemDir(base)) == []
+    from badstate.engines.harness import mirror
+
+    mirror(repo.as_uri(), commit)
+    found = snapshot.anchor_errors(SystemDir(base))
+    assert len(found) == 2 and "only 3 lines" in found[0] and "no file b.py" in found[1]

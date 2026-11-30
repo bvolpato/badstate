@@ -5,7 +5,7 @@ Only the runner writes attempts. docs/EVIDENCE.md describes how attempts become 
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Verdict = Literal["holds", "refuted", "inconclusive"]
 Strength = Literal["sampled", "bounded", "proved"]
@@ -264,6 +264,12 @@ class Exhibit(Record):
     # states
     nodes: list[ChartNode] = Field(default_factory=list)
     edges: list[ChartEdge] = Field(default_factory=list)
+
+    @field_validator("columns", "rows", "wrong", "marks", "nodes", "edges", mode="before")
+    @classmethod
+    def no_list(cls, value: Any) -> Any:
+        """Go writes an empty list as null."""
+        return [] if value is None else value
 
 
 class Outcome(Record):

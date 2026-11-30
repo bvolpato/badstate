@@ -131,7 +131,7 @@ def show_attempt(system, attempt) -> None:
     console.print(
         f"[{color}]{attempt.outcome.verdict:12}[/] {system.slug}/{attempt.claim} "
         f"{attempt.check} {attempt.variant} on {attempt.host} "
-        f"in {attempt.wall_ms / 1000:.1f} s: {attempt.outcome.summary}",
+        f"in {attempt.wall_ms / 1000:.1f} s: {escape(attempt.outcome.summary)}",
         highlight=False,
     )
     if attempt.outcome.verdict == "inconclusive":
@@ -798,6 +798,7 @@ def lint():
                         )
                 if check_item.verdict == "conflict":
                     errors.append(f"{where} {check_item.check.id}: {check_item.conflict}")
+        errors += snapshot.anchor_errors(ledger.systems[slug])
         for claim_id in ledger.systems[slug].explanations:
             if claim_id not in claims:
                 errors.append(f"{slug}: explanation of {claim_id}, which does not exist")
