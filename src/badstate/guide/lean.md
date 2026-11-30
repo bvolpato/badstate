@@ -2,7 +2,7 @@
 
 Use it if bounds are not good enough: an algorithm, a data structure, or the core of a protocol for every number of actors. It is the most work. Core Lean 4 only, without Mathlib.
 
-Config: `root`, `spec` (definitions and statements), `lib` (shared files), `wall_s`, and `obligations`.
+Config: `root`, `spec` (definitions and statements), `lib` (shared files), `wall_s`, and `obligations`. `spec` is compiled before `lib`, so `lib` can import `spec`, and not the other way. A review covers both. The `id` of an obligation is a Lean name, so use no `-`.
 
 `proofs/Midpoint/Spec.lean`:
 
