@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Mark, Prose, look } from "./parts";
-import { SeverityMark, headlineOf, proofOf } from "./report";
+import { Draft, SeverityMark, confirmed, headlineOf, proofOf } from "./report";
 import type { ClaimSummary, Index, Shape, System } from "./types";
 
 const WEIGHT: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, "": 0 };
@@ -15,8 +15,10 @@ export function Board({ index }: { index: Index }) {
   const chosen = systems.filter((item) => !only || item.slug === only);
   const claims = chosen.flatMap((system) => system.claims.map((claim) => ({ claim, system })));
   const problems = claims.filter(({ claim }) => isProblem(claim))
-    .sort((a, b) => WEIGHT[b.claim.severity ?? ""] - WEIGHT[a.claim.severity ?? ""] || Number(b.claim.finding) - Number(a.claim.finding));
-  const promises = claims.filter(({ claim }) => isPromise(claim));
+    .sort((a, b) => Number(confirmed(b.claim)) - Number(confirmed(a.claim)) || WEIGHT[b.claim.severity ?? ""] - WEIGHT[a.claim.severity ?? ""] || Number(b.claim.finding) - Number(a.claim.finding));
+  const promises = claims.filter(({ claim }) => isPromise(claim)).sort((a, b) => Number(confirmed(b.claim)) - Number(confirmed(a.claim)));
+  const sure = [problems, promises].map((items) => items.filter(({ claim }) => confirmed(claim)).length);
+  const drafts = problems.length + promises.length - sure[0] - sure[1];
   const open = claims.filter(({ claim }) => !isProblem(claim) && !isPromise(claim) && !claim.dead);
   const real = problems.filter(({ claim }) => claim.finding).length;
   const checked = claims.reduce((sum, { claim }) => sum + claim.evidence.reduce((part, item) => part + (item.cases ?? 0), 0), 0);
@@ -25,6 +27,7 @@ export function Board({ index }: { index: Index }) {
       <h1>{problems.length > 0 ? "What can go wrong" : "What holds"}</h1>
       <p className="lead">
         {count(problems.length, "promise")} {problems.length === 1 ? "breaks" : "break"}{real > 0 && <>, {real} of them on the real code</>}. {count(promises.length, "promise")} {promises.length === 1 ? "holds" : "hold"} within the stated bounds.
+        {drafts > 0 && <> {drafts} of these results {drafts === 1 ? "is a draft" : "are drafts"}: an independent reader or a second machine is missing.</>}
         {checked > 0 && <> The checkers looked at {checked.toLocaleString("en-US")} states and cases.</>}
       </p>
       <div className="systems">{systems.map((system) => (
@@ -46,7 +49,7 @@ export function Board({ index }: { index: Index }) {
             <span className="row-text">
               <span className="row-title">{headlineOf(claim)}</span>
               {claim.impact && <span className="row-impact"><Prose text={claim.impact} /></span>}
-              <span className="meta"><SeverityMark severity={claim.severity} /><span>{system.title}</span><span>{claim.finding ? "on the real code" : "in a model"}</span><Ticks claim={claim} /></span>
+              <span className="meta"><SeverityMark severity={claim.severity} /><Draft claim={claim} /><span>{system.title}</span><span>{claim.finding ? "on the real code" : "in a model"}</span><Ticks claim={claim} /></span>
             </span>
           </a>
         ))}</section>}
@@ -55,7 +58,7 @@ export function Board({ index }: { index: Index }) {
         <div className="cards">{promises.map(({ claim, system }) => (
           <a key={claim.ref} className="card link" href={link(claim)}>
             <h3><Mark verdict="holds" /> {headlineOf(claim)}</h3>
-            <p className="meta"><span>{system.title}</span><span>{strength(claim)}</span><Ticks claim={claim} /></p>
+            <p className="meta"><span>{system.title}</span><span>{strength(claim)}</span><Draft claim={claim} /><Ticks claim={claim} /></p>
           </a>
         ))}</div></section>}
 

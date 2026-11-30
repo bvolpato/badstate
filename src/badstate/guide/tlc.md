@@ -8,6 +8,7 @@ Config: `module` (a path), `constants`, `invariants`, `properties`, `spec` (defa
 - Name actions and variables as in the code. Put the file and the lines into a comment above each action.
 - Give the model a constant for each rule of the code that the claim depends on. A control turns one off.
 - Keep it finite. Start with two actors. Aim for less than one million states.
+- Leave `workers` at 1 for a run that finds a counterexample. With more, the trace can differ between hosts.
 - The variable `act` tells the last step. Keep it out of the state with `view`.
 
 `models/Queue.tla`, in a system with two workers that take one job:

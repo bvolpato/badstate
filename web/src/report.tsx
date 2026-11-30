@@ -57,6 +57,19 @@ export function proofOf(claim: ClaimSummary) {
 /** Keep the first of things that look the same. */
 const unique = (item: unknown, at: number, all: unknown[]) => all.findIndex((other) => JSON.stringify(other) === JSON.stringify(item)) === at;
 
+/** Two machines agree, and a reader who did not write the check found that it means what the sentence says. */
+export const confirmed = (claim: ClaimSummary) => {
+  const [first, , reader, hosts] = proofOf(claim);
+  return first !== undefined && reader.ok && hosts.ok;
+};
+
+export function Draft({ claim }: { claim: ClaimSummary }) {
+  if (confirmed(claim)) return null;
+  const [, , reader, hosts] = proofOf(claim);
+  const missing = [!reader.ok && reader.note, !hosts.ok && "one machine only"].filter(Boolean).join(", ");
+  return <span className="badge warning" title="This result can still change."><span className="icon" aria-hidden>◌</span>draft: {missing}</span>;
+}
+
 interface Scene { key: string; check: Check; cell: Cell; label: string }
 
 function scenesOf(claim: ClaimDetail): Scene[] {
@@ -135,7 +148,7 @@ function Report({ claim, system }: { claim: ClaimDetail; system?: System }) {
       <p className="meta kicker">
         {problem ? <Badge verdict="refuted" label={claim.finding ? "problem in the real code" : "problem in the model"} />
           : claim.verdict === "holds" ? <Badge verdict="holds" label="this promise holds" /> : <Badge verdict={claim.verdict} />}
-        <SeverityMark severity={claim.severity} /><span>{claim.id}</span>
+        <SeverityMark severity={claim.severity} /><Draft claim={claim} /><span>{claim.id}</span>
       </p>
       <h1>{headlineOf(claim)}</h1>
       {(told?.impact || claim.why) && <p className="lead"><Prose text={told?.impact || claim.why} /></p>}

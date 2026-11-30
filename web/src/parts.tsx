@@ -30,9 +30,12 @@ export function Mark({ verdict }: { verdict: Verdict | string }) {
   return <span className={`mark ${tone}`} title={label} aria-label={label}>{icon}</span>;
 }
 
-/** Text with `code` between backticks. */
+const ADDRESS = /(https?:\/\/[^\s<>"]*[^\s<>".,;:)])/;
+
+/** Text with `code` between backticks, and addresses as links. */
 export function Prose({ text }: { text: string }) {
-  return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</>;
+  return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code>
+    : part.split(ADDRESS).map((piece, j) => (j % 2 ? <a key={j} href={piece} target="_blank" rel="noreferrer">{piece.replace(/^https?:\/\/(www\.|github\.com\/)?/, "")}</a> : piece))))}</>;
 }
 
 const KEYWORDS: Record<string, RegExp> = {
