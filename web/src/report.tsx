@@ -84,8 +84,9 @@ function scenesOf(claim: ClaimDetail): Scene[] {
     }
   }
   // Runs with the same label need the part that differs.
+  const labels = found.map((item) => item.label);
   for (const item of found) {
-    const same = found.filter((other) => other.label === item.label && other !== item);
+    const same = found.filter((other, at) => labels[at] === labels[found.indexOf(item)] && other !== item);
     if (item.cell.role === "main" && same.length > 0)
       item.label += `: ${same.some((other) => other.check === item.check) ? item.cell.variant : item.check.title.charAt(0).toLowerCase() + item.check.title.slice(1)}`;
   }

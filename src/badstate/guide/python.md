@@ -198,18 +198,41 @@ jars = [jar for item in rest for jar in glob.glob(item.partition("=")[2] + "/*.j
 classes = ":".join(["out", *jars])
 patched = glob.glob(f"{options.source}/**/*.java", recursive=True) if options.source else []
 build = subprocess.run(
-    [f"{options.jdk}/bin/javac", "-proc:none", "-nowarn", "-cp", classes, "-d", "out", *patched, "Main.java"],
+    [
+        f"{options.jdk}/bin/javac",
+        "-proc:none",
+        "-nowarn",
+        "-cp",
+        classes,
+        "-d",
+        "out",
+        *patched,
+        "Main.java",
+    ],
     capture_output=True,
     text=True,
 )
 if build.returncode == 0:
-    done = subprocess.run([f"{options.jdk}/bin/java", "-Xmx1g", "-cp", classes, "Main"], capture_output=True, text=True)
-rows = [line for line in done.stdout.splitlines() if line.startswith("BADSTATE ")] if build.returncode == 0 else []
+    done = subprocess.run(
+        [f"{options.jdk}/bin/java", "-Xmx1g", "-cp", classes, "Main"],
+        capture_output=True,
+        text=True,
+    )
+rows = (
+    [line for line in done.stdout.splitlines() if line.startswith("BADSTATE ")]
+    if build.returncode == 0
+    else []
+)
 if len(rows) == 1:
     print(rows[0])
 else:
     text = (build.stderr + (done.stdout + done.stderr if build.returncode == 0 else ""))[-1500:]
-    print("BADSTATE " + json.dumps({"verdict": "inconclusive", "strength": "sampled", "summary": "No verdict: " + text}))
+    print(
+        "BADSTATE "
+        + json.dumps(
+            {"verdict": "inconclusive", "strength": "sampled", "summary": "No verdict: " + text}
+        )
+    )
 ```
 
 To call a difference a fault, you need a judge that does not share code with the program: a small evaluator of your own, or another program such as SQLite, which Python has. If two judges disagree, give no verdict.

@@ -270,3 +270,17 @@ def test_an_excerpt_is_the_pinned_source(home):
     assert snapshot.excerpt(status, "gone.py", "1") is None
     with pytest.raises(LedgerError):
         mirror("folder:none", "0" * 40)
+
+
+def test_a_matrix_that_changes_no_query_is_refused(home):
+    root = make(home / "ledger", "a")
+    (root / "systems" / "a" / "q.smt2").write_text("(assert false)")
+    context = Context(SystemDir(root / "systems" / "a"), BlobStore())
+    config = {"file": "q.smt2"}
+    plain = Check(id="c", title="t", engine="smt", subject="model", config=config)
+    many = Check(
+        id="c", title="t", engine="smt", subject="model", config=config, matrix={"N": [1, 2]}
+    )
+    engine = ENGINES["smt"]
+    assert [engine.refuse(context, cell) for cell in engine.cells(plain)] == [None]
+    assert all("no effect" in engine.refuse(context, cell) for cell in engine.cells(many))

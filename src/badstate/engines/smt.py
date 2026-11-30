@@ -15,6 +15,12 @@ from .base import Cell, Context, Engine, unfinished
 class SmtEngine(Engine):
     name = "smt"
 
+    def refuse(self, context: Context, cell: Cell) -> str | None:
+        # Every point would ask the same question, and look like more evidence than it is.
+        if cell.extra.get("point"):
+            return "`matrix` has no effect on an SMT query: use one check for each case"
+        return None
+
     def job(self, context: Context, cell: Cell) -> JobSpec:
         config = cell.config
         defines = [
