@@ -216,6 +216,13 @@ class TlcEngine(Engine):
                 stats=stats,
                 trace=trace,
             )
+        if SUCCESS in bodies and stats.get("distinct") == 0:
+            return Outcome(
+                verdict="inconclusive",
+                summary="No state satisfies the start of the model, so the model says nothing.",
+                stats=stats,
+                detail="Look at Init, at the constants, and at the constraints.",
+            )
         if SUCCESS in bodies and result.steps[-1].exit == 0 and "simulate" not in cell.config:
             return Outcome(
                 verdict="holds",

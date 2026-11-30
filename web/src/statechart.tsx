@@ -104,7 +104,7 @@ export function StateChart({ nodes, edges, caption }: { nodes: Node[]; edges: Ed
         <svg viewBox={`0 0 ${width} ${height}`} style={{ width, maxWidth: width < 1250 ? "100%" : "none" }} role="img" aria-label={caption ?? "Chart of states"}>
           <defs>
             {["plain", "path", "good", "muted"].map((tone) => (
-              <marker key={tone} id={`tip-${tone}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7.5" markerHeight="7.5" orient="auto">
+              <marker key={tone} id={`tip-${tone}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
                 <path d="M0 0.8L7.4 4L0 7.2z" className={`tip-head ${tone}`} />
               </marker>
             ))}

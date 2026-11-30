@@ -54,6 +54,9 @@ export function proofOf(claim: ClaimSummary) {
   ];
 }
 
+/** Keep the first of things that look the same. */
+const unique = (item: unknown, at: number, all: unknown[]) => all.findIndex((other) => JSON.stringify(other) === JSON.stringify(item)) === at;
+
 interface Scene { key: string; check: Check; cell: Cell; label: string }
 
 function scenesOf(claim: ClaimDetail): Scene[] {
@@ -62,10 +65,16 @@ function scenesOf(claim: ClaimDetail): Scene[] {
     for (const check of claim.checks) {
       for (const cell of check.cells) {
         if (cell.role !== role || !cell.outcome?.trace?.steps.length) continue;
-        const label = role === "control" ? cell.title || cell.variant : check.subject === "code" ? "On the real code" : "In the model";
+        const label = role === "control" ? cell.title || words(cell.variant) : check.subject === "code" ? "On the real code" : "In the model";
         found.push({ key: `${check.id}/${cell.variant}`, check, cell, label });
       }
     }
+  }
+  // Runs with the same label need the part that differs.
+  for (const item of found) {
+    const same = found.filter((other) => other.label === item.label && other !== item);
+    if (item.cell.role === "main" && same.length > 0)
+      item.label += `: ${same.some((other) => other.check === item.check) ? item.cell.variant : item.check.title.charAt(0).toLowerCase() + item.check.title.slice(1)}`;
   }
   return found;
 }
@@ -106,7 +115,14 @@ function Report({ claim, system }: { claim: ClaimDetail; system?: System }) {
 
   const mains = claim.checks.flatMap((check) => check.cells.filter((cell) => cell.role === "main").map((cell) => ({ check, cell })));
   const shown = mains.filter(({ cell }) => !problem || cell.verdict === "refuted");
-  const exhibits = shown.flatMap(({ cell }) => cell.outcome?.exhibits ?? []);
+  // One run of each check is enough to see. The other points of a matrix are one click away.
+  const seen = new Set<string>();
+  const exhibits = shown.flatMap(({ check, cell }) => {
+    const first = !seen.has(check.id);
+    if (cell.outcome?.exhibits?.length) seen.add(check.id);
+    return first ? cell.outcome?.exhibits ?? [] : [];
+  }).filter(unique);
+  const more = shown.filter(({ check, cell }) => cell.outcome?.exhibits?.length && shown.find((other) => other.check === check && other.cell.outcome?.exhibits?.length)?.cell !== cell);
   const pictures = exhibits.filter((item) => item.kind === "states"), things = exhibits.filter((item) => item.kind !== "states");
   const controls = claim.checks.flatMap((check) => check.cells.filter((cell) => cell.role === "control").map((cell) => ({ check, cell })));
   const examples = shown.filter(({ check, cell }) => cell.outcome?.counterexample && check.subject === "code");
@@ -160,7 +176,10 @@ function Report({ claim, system }: { claim: ClaimDetail; system?: System }) {
 
       <Charts claim={claim} scene={scene} problem={problem} />
       {pictures.length > 0 && <section><h2>The states of the real code</h2><Exhibits items={pictures} holds={!problem} /></section>}
-      {things.length > 0 && <section><h2>{problem ? "See it" : "What the run saw"}</h2><Exhibits items={things} holds={!problem} /></section>}
+      {things.length > 0 && <section><h2>{problem ? "See it" : "What the run saw"}</h2><Exhibits items={things} holds={!problem} />
+        {more.length > 0 && <details><summary>the same for {more.length} more run{more.length > 1 ? "s" : ""}</summary>{more.slice(0, 12).map(({ check, cell }) => (
+          <div key={check.id + cell.variant}><h3>{check.title}, {cell.variant}</h3><Exhibits items={cell.outcome!.exhibits!} holds={!problem} /></div>
+        ))}</details>}</section>}
       {problem && things.length === 0 && examples.length > 0 && (
         <section><h2>See it</h2>{examples.map(({ check, cell }) => (
           <figure key={check.id + cell.variant} className="exhibit">{examples.length > 1 && <figcaption>{check.title}</figcaption>}
@@ -181,11 +200,11 @@ function Report({ claim, system }: { claim: ClaimDetail; system?: System }) {
         <section className="counter"><h2>The counterproof: with a repair, it is safe</h2>
           {told?.fix?.map((item, i) => <p key={i} className="lead"><Prose text={item.text} /></p>)}
           <div className="versus">
-            <div className="side bad"><h3>As it is</h3>{shown.map(({ check, cell }) => <p key={check.id + cell.variant}><Mark verdict={cell.verdict} /> <b>{check.subject === "code" ? "real code" : check.engine}</b> {cell.outcome?.summary}</p>)}</div>
+            <div className="side bad"><h3>As it is</h3>{shown.filter((item, at) => shown.findIndex((other) => other.check === item.check && other.cell.outcome?.summary === item.cell.outcome?.summary) === at).map(({ check, cell }) => <p key={check.id + cell.variant}><Mark verdict={cell.verdict} /> <b>{check.subject === "code" ? "real code" : check.engine}</b> {cell.outcome?.summary}</p>)}</div>
             <div className="side good"><h3>With the repair</h3>{repairs.map(({ check, cell }) => <p key={check.id + cell.variant}><Mark verdict="holds" /> <b>{check.subject === "code" ? "real code" : check.engine}</b> {cell.title || words(cell.variant)}. {cell.outcome?.summary}</p>)}
               {repairs.length === 0 && <p className="faint">No run shows a repair yet.</p>}</div>
           </div>
-          {repairs.map(({ cell }) => cell.changes?.patch?.length ? <Diff key={cell.variant} edits={cell.changes.patch} /> : null)}
+          {repairs.map(({ cell }) => cell.changes?.patch ?? []).filter((edits) => edits.length > 0).filter(unique).map((edits, i) => <Diff key={i} edits={edits} />)}
         </section>
       )}
 
@@ -235,10 +254,10 @@ function Report({ claim, system }: { claim: ClaimDetail; system?: System }) {
 }
 
 /** `control:orderIsNeeded` as words. */
-const words = (name: string) => {
+function words(name: string): string {
   const text = name.replace(/^.*:/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]/g, " ").toLowerCase();
   return text.charAt(0).toUpperCase() + text.slice(1);
-};
+}
 
 function Proof({ check }: { check: Check }) {
   const result = (id: string) => check.cells.find((cell) => cell.variant === `obligation:${id}`)?.outcome?.obligation?.proved;

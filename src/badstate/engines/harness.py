@@ -79,7 +79,9 @@ def reported(data: dict[str, Any]) -> Outcome:
 
 
 def arguments(config: dict[str, Any]) -> list[str]:
-    extra = [f"--{key}={value}" for key, value in config.get("constants", {}).items()]
+    # A control can remove a constant with `null`.
+    constants = config.get("constants", {})
+    extra = [f"--{key}={value}" for key, value in constants.items() if value is not None]
     return [str(item) for item in config.get("args", [])] + extra
 
 

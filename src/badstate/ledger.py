@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
+from pydantic_core import ErrorDetails
 
 from . import toolchains
 from .canon import digest, sha256
@@ -36,6 +37,13 @@ def read_yaml(path: Path):
         raise LedgerError(f"{shown(path)}: {error}")
 
 
+def hint(row: ErrorDetails) -> str:
+    """YAML reads some words and numbers as another type."""
+    if row["type"] == "string_type" and isinstance(row["input"], (bool, int, float)):
+        return f" (YAML reads this as {row['input']!r}, so put it in quotes)"
+    return ""
+
+
 def read_record[T: Record](kind: type[T], path: Path) -> T:
     """One file as a record. An error names the file and each field."""
     data = read_yaml(path)
@@ -45,7 +53,8 @@ def read_record[T: Record](kind: type[T], path: Path) -> T:
         return kind(**data)
     except ValidationError as error:
         rows = [
-            f"{'.'.join(str(part) for part in row['loc'])}: {row['msg']}" for row in error.errors()
+            f"{'.'.join(str(part) for part in row['loc'])}: {row['msg']}{hint(row)}"
+            for row in error.errors()
         ]
         raise LedgerError(f"{shown(path)}: " + "; ".join(rows[:8]))
 

@@ -92,13 +92,15 @@ def run(
     on_attempt: Callable[[SystemDir, Attempt], None] | None = None,
     queue_path: Path | None = None,
     backend: str = MAIN,
+    record: bool = True,
 ) -> RunReport:
+    """Run what has no result yet. Without `record`, the ledger stays as it is."""
     blobs = BlobStore()
     work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
     run_id = time.strftime("run-%Y%m%d-%H%M%S")
     queue = Queue(queue_path)
     queue.note_code(run_id, code_digests())
-    if not force and adopt(queue, work):
+    if record and not force and adopt(queue, work):
         # Results from a run that stopped early can make some of this work unnecessary.
         work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
     by_job: dict[str, list[Work]] = {}
@@ -124,7 +126,8 @@ def run(
             result = Result(**json.loads(row["result"]))
             for item in by_job.get(row["job_id"], []):
                 attempt = build_attempt(item, row, result, run_id)
-                item.context.system.write_attempt(attempt)
+                if record:
+                    item.context.system.write_attempt(attempt)
                 written.append((item.context.system, attempt))
                 if on_attempt:
                     on_attempt(item.context.system, attempt)

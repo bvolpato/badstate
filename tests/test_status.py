@@ -7,6 +7,7 @@ import pytest
 from badstate.blobs import BlobStore
 from badstate.engines import ENGINES, Context
 from badstate.ledger import Ledger
+from badstate.protocol import Result
 from badstate.records import Attempt, Outcome
 from badstate.status import next_actions, system_status
 
@@ -245,3 +246,37 @@ def test_a_random_run_has_no_second_checker(model, tmp_path):
     check.config["simulate"], check.config["seed"] = 10, 1
     cell = ENGINES["tlc"].cells(check)[0]
     assert ENGINES["tlc"].others(context(model, tmp_path), cell) == {}
+
+
+def test_a_model_without_a_state_says_nothing(model, tmp_path):
+    system, ctx, engine = model.systems["t"], context(model, tmp_path), ENGINES["tlc"]
+    cell = engine.cells(system.claims["T-002"].checks[0])[0]
+
+    def said(states):
+        text = (
+            "@!@!@STARTMSG 2193:0 @!@!@\nModel checking completed. No error has been found.\n"
+            "@!@!@ENDMSG 2193 @!@!@\n@!@!@STARTMSG 2199:0 @!@!@\n"
+            f"{states} states generated, {states} distinct states found, 0 states left on queue.\n"
+            "@!@!@ENDMSG 2199 @!@!@\n"
+        )
+        sha = ctx.blobs.put(text.encode())
+        result = Result(
+            protocol=1,
+            job_id="j",
+            attempt_id="a",
+            outcome="exited",
+            steps=[{"state": "done", "exit": 0, "wall_ms": 1}],
+            outputs=[{"path": "step0.stdout", "sha256": sha, "size": len(text)}],
+            sandbox="none",
+            os="linux",
+            arch="x",
+            tools={"tla2tools": "1"},
+            started=0,
+            ended=1,
+            cpu_ms=1,
+            max_rss_mb=1,
+        )
+        return engine.interpret(ctx, cell, result).verdict
+
+    assert said(4) == "holds"
+    assert said(0) == "inconclusive"

@@ -147,6 +147,10 @@ def check(
     backend: Annotated[
         str, typer.Option(help="main, all, or another checker: everystate (experimental).")
     ] = MAIN,
+    only: Annotated[str, typer.Option(help="One check of the claim.")] = "",
+    trial: Annotated[
+        bool, typer.Option("--try", help="Show the result, and record nothing.")
+    ] = False,
 ):
     """Run the checks of claims on all hosts, and record what happened."""
     if backend not in (MAIN, ALL, *OTHERS):
@@ -172,11 +176,13 @@ def check(
         on_progress=progress,
         on_attempt=show_attempt,
         backend=backend,
+        only=lambda cell: only in ("", cell.check.id),
+        record=not trial,
     )
     for line in report.refused:
         console.print(f"[magenta]refused[/] {line}")
     console.print(
-        f"{report.run_id}: {len(report.written)} attempts written, {report.reused} reused, "
+        f"{report.run_id}: {len(report.written)} attempts {'tried' if trial else 'written'}, {report.reused} reused, "
         f"{report.counts['open'] + report.counts['exhausted']} unfinished"
     )
 
@@ -293,6 +299,13 @@ def prune(apply: Annotated[bool, typer.Option(help="Delete. Without it, only lis
             folder = system.path / "attempts" / status_item.claim.id
             for path in sorted(folder.glob("*.json")):
                 if path.stem not in keep:
+                    count += 1
+                    if apply:
+                        path.unlink()
+        # A claim that was deleted leaves its attempts behind.
+        for folder in sorted((system.path / "attempts").glob("*")):
+            if folder.name not in system.claims:
+                for path in sorted(folder.glob("*.json")):
                     count += 1
                     if apply:
                         path.unlink()

@@ -25,7 +25,7 @@ from .runner import when_free
 from .status import CellStatus, CheckStatus, claim_status
 
 # A larger graph takes long to write and is not a picture.
-MAX_STATES = 60_000
+MAX_STATES = 200_000
 MAX_NODES = 40
 PROJECT = Path(__file__).with_name("worker") / "project.py"
 
