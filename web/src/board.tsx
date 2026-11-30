@@ -26,7 +26,7 @@ export function Board({ index }: { index: Index }) {
     <article className="board">
       <h1>{problems.length > 0 ? "What can go wrong" : "What holds"}</h1>
       <p className="lead">
-        {count(problems.length, "promise")} {problems.length === 1 ? "breaks" : "break"}{real > 0 && <>, {real} of them on the real code</>}. {count(promises.length, "promise")} {promises.length === 1 ? "holds" : "hold"} within the stated bounds.
+        {count(problems.length, "promise")} {problems.length === 1 ? "breaks" : "break"}{real > 0 && <>, {real === problems.length ? (real === 1 ? "on the real code" : "all on the real code") : `${real} of them on the real code`}</>}. {count(promises.length, "promise")} {promises.length === 1 ? "holds" : "hold"} within the stated bounds.
         {drafts > 0 && <> {drafts} of these results {drafts === 1 ? "is a draft" : "are drafts"}: an independent reader or a second machine is missing.</>}
         {checked > 0 && <> The checkers looked at {checked.toLocaleString("en-US")} states and cases.</>}
       </p>
