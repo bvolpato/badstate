@@ -3,6 +3,7 @@
 import json
 import shutil
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -126,7 +127,7 @@ def pick_hosts(names: str, systems: list) -> dict[str, Host]:
     return chosen
 
 
-def show_attempt(system, attempt) -> None:
+def show_attempt(system, attempt, full: bool = False) -> None:
     color = {"holds": "green", "refuted": "red"}.get(attempt.outcome.verdict, "yellow")
     console.print(
         f"[{color}]{attempt.outcome.verdict:12}[/] {system.slug}/{attempt.claim} "
@@ -136,6 +137,9 @@ def show_attempt(system, attempt) -> None:
     )
     if attempt.outcome.verdict == "inconclusive":
         console.print(attempt.outcome.detail[-600:], highlight=False, markup=False)
+    if full:
+        shown = attempt.outcome.model_dump(mode="json", include={"trace", "exhibits"})
+        console.print_json(data=shown)
 
 
 @app.command()
@@ -151,6 +155,7 @@ def check(
     trial: Annotated[
         bool, typer.Option("--try", help="Show the result, and record nothing.")
     ] = False,
+    show: Annotated[bool, typer.Option(help="Also print the steps and the exhibits.")] = False,
 ):
     """Run the checks of claims on all hosts, and record what happened."""
     if backend not in (MAIN, ALL, *OTHERS):
@@ -174,7 +179,7 @@ def check(
         force=force,
         log=lambda line: console.print(f"[dim]{line}[/]", highlight=False),
         on_progress=progress,
-        on_attempt=show_attempt,
+        on_attempt=partial(show_attempt, full=show),
         backend=backend,
         only=lambda cell: only in ("", cell.check.id),
         record=not trial,
@@ -185,6 +190,8 @@ def check(
         f"{report.run_id}: {len(report.written)} attempts {'tried' if trial else 'written'}, {report.reused} reused, "
         f"{report.counts['open'] + report.counts['exhausted']} unfinished"
     )
+    if report.counts["open"] + report.counts["exhausted"]:
+        raise typer.Exit(1)
 
 
 @app.command()

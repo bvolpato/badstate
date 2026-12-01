@@ -155,6 +155,21 @@ def test_a_host_that_does_not_answer_is_left_out_for_a_time(home, monkeypatch):
     assert hosts.down_hosts() == {}
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ssh: connect to host 192.0.2.7 port 22: Operation timed out",
+        "Connection closed by 192.0.2.7 port 22",
+        "ssh: Could not resolve hostname box.example.org: nodename nor servname provided",
+        "user@box.example.org: Permission denied (publickey).",
+    ],
+)
+def test_an_error_of_ssh_does_not_show_the_address(error):
+    host = hosts.Host(alias="w1", target="user@box.example.org")
+    shown = hosts.without_address(host, error)
+    assert "192.0.2.7" not in shown and "example.org" not in shown and "w1" in shown
+
+
 def test_two_ledgers_do_not_share_a_queue(home, monkeypatch):
     make(home / "one", "a"), make(home / "two", "b")
     monkeypatch.chdir(home / "one")

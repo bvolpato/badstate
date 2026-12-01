@@ -7,6 +7,7 @@ reports use only the alias of a host.
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -107,6 +108,14 @@ def note_answer(alias: str, answered: bool) -> None:
     part.replace(down_file())
 
 
+def without_address(host: Host, text: str) -> str:
+    """Errors of SSH name a machine by its address. A log has only the alias."""
+    name = host.target.rpartition("@")[2]
+    text = text.replace(name, host.alias) if name else text
+    text = re.sub(r"\bhostname \S+:", f"hostname {host.alias}:", text)
+    return re.sub(r"\b(host|by|to|from|with) \S+ port \d+", rf"\1 {host.alias}", text)
+
+
 class Worker:
     """A client for the worker on one host."""
 
@@ -132,8 +141,8 @@ class Worker:
         except subprocess.TimeoutExpired:
             raise TransportError(f"{self.host.alias}: no answer in {timeout} s")
         if done.returncode != 0:
-            detail = done.stderr.decode(errors="replace").strip()[-400:]
-            raise TransportError(f"{self.host.alias}: exit {done.returncode}: {detail}")
+            detail = without_address(self.host, done.stderr.decode(errors="replace").strip())
+            raise TransportError(f"{self.host.alias}: exit {done.returncode}: {detail[-400:]}")
         return done.stdout
 
     def call_raw(self, command: str, data: bytes, timeout: int = 120) -> bytes:
