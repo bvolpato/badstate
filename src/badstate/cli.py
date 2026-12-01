@@ -805,6 +805,11 @@ def lint():
                         )
                 if check_item.verdict == "conflict":
                     errors.append(f"{where} {check_item.check.id}: {check_item.conflict}")
+                errors += [
+                    f"{where} {check_item.check.id} {cell.cell.variant}: {cell.refusal}"
+                    for cell in check_item.cells
+                    if cell.refusal
+                ]
         errors += snapshot.anchor_errors(ledger.systems[slug])
         for claim_id in ledger.systems[slug].explanations:
             if claim_id not in claims:

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -103,7 +104,7 @@ def note_answer(alias: str, answered: bool) -> None:
         found.pop(alias)
     else:
         found[alias] = time.time()
-    part = down_file().with_suffix(f".{os.getpid()}")
+    part = down_file().with_suffix(f".{os.getpid()}-{threading.get_ident()}")
     part.write_text(json.dumps(found))
     part.replace(down_file())
 

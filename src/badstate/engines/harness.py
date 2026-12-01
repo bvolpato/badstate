@@ -324,8 +324,11 @@ def sliced_files(context: Context, config: dict[str, Any]) -> dict[str, str]:
         found[target] = shown.stdout.decode()
     for edit in settings.get("patch", []):
         text = found.get(edit["file"], "")
-        if text.count(edit["find"]) != 1:
-            raise LedgerError(f"{edit['file']}: the patch does not match exactly one place")
+        if (count := text.count(edit["find"])) != 1:
+            raise LedgerError(
+                f"{edit['file']}: the patch must match exactly one place, and matches {count}: "
+                f"{edit['find'].strip()[:60]!r}"
+            )
         found[edit["file"]] = text.replace(edit["find"], edit["replace"])
     return found
 

@@ -9,6 +9,7 @@ import yaml
 
 from badstate import drive as driver
 from badstate import intake, leads
+from badstate.blobs import BlobStore
 from badstate.engines import ENGINES, Context
 from badstate.engines.harness import mirror
 from badstate.ledger import Ledger, LedgerError, SystemDir
@@ -396,12 +397,18 @@ def test_a_missing_file_and_a_patch_that_matches_nothing_are_errors_with_a_name(
     text = claim.read_text()
     for old, new, word in (
         ("harness/run.py", "harness/no.py", "no file 'harness/no.py'"),
-        ('find: "n + 1"', 'find: "n + 7"', "does not match exactly one place"),
+        ('find: "n + 1"', 'find: "n + 7"', "must match exactly one place, and matches 0"),
         ("{app.py: app.py}", "{app.py: no.py}", "not in the source"),
     ):
         claim.write_text(text.replace(old, new))
         step = Planner(Ledger(started), "app", 1, 3, set()).next()
         assert step.why == "files do not load" and word in step.task, step.task
+
+    # The claims of a ledger stay readable, and the run with the wrong patch says why it cannot run.
+    claim.write_text(text.replace('find: "n + 1"', 'find: "n + 7"'))
+    system, item = Ledger(started).find("app/AP-001")
+    main, control = claim_status(Context(system, BlobStore()), item).checks[0].cells
+    assert not main.refusal and "matches 0" in control.refusal
 
 
 def test_a_reader_gets_no_permission_to_write_and_no_notes_of_the_author(started):

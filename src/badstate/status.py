@@ -7,7 +7,7 @@ a proof, or a setting therefore makes old attempts stale.
 from dataclasses import dataclass, field
 
 from .engines import ENGINES, Cell, Context
-from .ledger import Ledger, SystemDir
+from .ledger import Ledger, LedgerError, SystemDir
 from .records import Attempt, Check, Claim, Outcome, Review
 
 ORDER = {"sampled": 0, "bounded": 1, "proved": 2}
@@ -177,10 +177,15 @@ def cell_status(context: Context, claim: Claim, cell: Cell, attempts: list[Attem
         where = f"{context.system.slug}/{claim.id}/{cell.check.id}"
         job_id = context.published.jobs.get((where, cell.variant))
     if job_id is None:
-        refusal = engine.refuse(context, cell) or ""
-        job_id = "" if refusal else engine.job(context, cell).job_id
-        if not refusal:
-            others = {name: spec.job_id for name, spec in engine.others(context, cell).items()}
+        job_id = ""
+        try:
+            refusal = engine.refuse(context, cell) or ""
+            if not refusal:
+                job_id = engine.job(context, cell).job_id
+                others = {name: spec.job_id for name, spec in engine.others(context, cell).items()}
+        except LedgerError as error:
+            # One wrong file or patch must not hide all other claims.
+            refusal = str(error)
     mine = [
         item for item in attempts if item.check == cell.check.id and item.variant == cell.variant
     ]
