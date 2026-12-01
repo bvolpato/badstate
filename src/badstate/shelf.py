@@ -1,5 +1,6 @@
 """Several ledgers on one page. A source that a person points at has its own ledger."""
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +23,11 @@ def find_roots(folders: list[Path]) -> list[Path]:
 
 
 class Shelf:
-    """Read ledgers again only when their files change."""
+    """Read ledgers again only when their files change. A new ledger in a folder is found too."""
 
-    def __init__(self, roots: list[Path]):
-        self.roots = roots
+    def __init__(self, folders: list[Path]):
+        self.folders = folders
+        self.roots = find_roots(folders)
         self.cache: dict[Path, tuple[tuple, Ledger, dict[str, dict[str, ClaimStatus]]]] = {}
 
     def stamp(self, root: Path) -> tuple:
@@ -45,6 +47,8 @@ class Shelf:
     def all(self) -> list[tuple[Ledger, dict[str, dict[str, ClaimStatus]]]]:
         """Each ledger that can be read. One that an agent edits now can be broken for a moment."""
         found = []
+        with suppress(RuntimeError):
+            self.roots = find_roots(self.folders)
         for root in self.roots:
             try:
                 found.append(self.load(root))

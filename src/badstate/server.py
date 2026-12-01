@@ -21,8 +21,8 @@ from .steering import add_note
 STATIC = onefile.STATIC
 
 
-def build_app(*roots: Path) -> Starlette:
-    shelf = Shelf(list(roots))
+def build_app(*folders: Path) -> Starlette:
+    shelf = Shelf(list(folders))
 
     def index(_request: Request) -> Response:
         return JSONResponse(shelf.index(live=True))
@@ -94,8 +94,8 @@ class HostGuard:
         await self.app(scope, receive, send)
 
 
-def serve(roots: list[Path], port: int) -> None:
-    uvicorn.run(build_app(*roots), host="127.0.0.1", port=port, log_level="warning")
+def serve(folders: list[Path], port: int) -> None:
+    uvicorn.run(build_app(*folders), host="127.0.0.1", port=port, log_level="warning")
 
 
 def report(roots: list[Path]) -> str:

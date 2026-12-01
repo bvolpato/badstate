@@ -828,11 +828,11 @@ def serve_command(
     port: int = 8642,
 ):
     """Open the pages at http://127.0.0.1:8642. Only this machine can reach them."""
-    roots = find_roots(folders or [])
-    for root in roots:
+    folders = folders or [repo_root()]
+    for root in find_roots(folders):
         console.print(f"[dim]{root}[/]", highlight=False)
     console.print(f"http://127.0.0.1:{port}")
-    server.serve(roots, port)
+    server.serve(folders, port)
 
 
 @app.command("report")

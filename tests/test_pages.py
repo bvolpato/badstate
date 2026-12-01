@@ -110,6 +110,10 @@ def test_a_folder_of_ledgers_is_one_page(home):
     assert [item["slug"] for item in shelf.index(live=True)["systems"]] == ["a", "b"]
     assert shelf.find("b", "X-002")[1].claim.id == "X-002"
     assert shelf.find("a", "X-002") is None
+    # The page of a running server also has a ledger that is started later.
+    served = Shelf([home / "all"])
+    make(home / "all" / "three", "c")
+    assert [item["slug"] for item in served.index(live=True)["systems"]] == ["a", "c", "b"]
     with pytest.raises(RuntimeError, match="no ledger"):
         find_roots([home / "all" / "one" / "systems" / "a"])
 
