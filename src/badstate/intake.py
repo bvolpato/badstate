@@ -156,7 +156,9 @@ def pin_repository(target: Target, revision: str) -> str:
         raise LedgerError("give a full commit, a branch, or a tag")
     shallow = run_git(*git, "rev-parse", "--is-shallow-repository").strip() == b"true"
     depth = ["--depth", str(DEPTH)] if shallow else []
-    run_git(*git, "fetch", "-q", *depth, "origin", f"+{wanted}:refs/badstate/fetched")
+    # With the setting fetch.prune, a second fetch of a tag would delete the new reference.
+    quiet = ["-q", "--no-prune", "--no-tags"]
+    run_git(*git, "fetch", *quiet, *depth, "origin", f"+{wanted}:refs/badstate/fetched")
     return run_git(*git, "rev-parse", "refs/badstate/fetched^{commit}").decode().strip()
 
 

@@ -50,6 +50,24 @@ def names(root: Path) -> list[str]:
     return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
 
 
+def test_a_tag_can_be_pinned_twice_if_git_prunes(places, monkeypatch):
+    folder, _ = places
+    git = ["git", "-C", str(folder), "-c", "user.name=a", "-c", "user.email=a@b.c"]
+    off = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+    for command in (
+        ["init", "-q"],
+        ["add", "."],
+        ["commit", "-qm", "one"],
+        ["tag", "-am", "v", "v1"],
+    ):
+        subprocess.run([*git, *off, *command], check=True)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "fetch.prune")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    target = intake.Target("app", "app", "git", "https://example.com/a/app", f"file://{folder}")
+    assert intake.pin_repository(target, "v1") == intake.pin_repository(target, "v1")
+
+
 def test_a_snapshot_leaves_out_what_must_not_travel(places):
     folder, ledger = places
     (folder / ".env").write_text("TOKEN=1")
