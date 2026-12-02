@@ -8,7 +8,9 @@ systems/<slug>/attempts/<claim>/*    machine records, one file per attempt
 systems/<slug>/...                   models, proofs, and harnesses
 """
 
+import fcntl
 import json
+from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
 
@@ -18,12 +20,26 @@ from pydantic_core import ErrorDetails
 
 from . import toolchains
 from .canon import digest, sha256
+from .paths import state_dir
 from .published import Published
 from .records import Assessment, Attempt, Check, Claim, Explanation, Record, Review, System
 
 
 class LedgerError(Exception):
     """A file of the ledger cannot be read."""
+
+
+@contextmanager
+def exclusive_edit(root: Path):
+    """Keep interactive edits out of the driver's file snapshot and restore cycle."""
+    with (state_dir(root) / "edit.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise LedgerError(
+                "Another writer is using this ledger. Try again after it stops."
+            ) from error
+        yield
 
 
 def shown(path: Path) -> str:

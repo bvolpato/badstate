@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .ledger import Ledger
+from .ledger import Ledger, exclusive_edit
 
 ACTIONS = ("prioritize", "park", "question", "note", "clear")
 
@@ -35,7 +35,7 @@ def add_note(ledger: Ledger, ref: str, action: str, text: str = "") -> dict[str,
     system, claim = ledger.find(ref)
     ref = f"{system.slug}/{claim.id}"
     note = {"at": int(time.time()), "ref": ref, "action": action, "text": text.strip()[:2000]}
-    with open(notes_path(ledger), "a") as out:
+    with exclusive_edit(ledger.root), open(notes_path(ledger), "a") as out:
         out.write(json.dumps(note, ensure_ascii=False) + "\n")
     return note
 

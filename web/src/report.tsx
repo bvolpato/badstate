@@ -32,15 +32,15 @@ export function AssessmentNote({ claim }: { claim: ClaimSummary }) {
   const kind = assessmentOf(claim), assessment = claim.assessment, gaps = gapsOf(claim);
   return (
     <aside className="assessment">
-      <div className="meta">Reader assessment <b className={`assessment-tag ${kind}`}>{ASSESSMENTS[kind]}</b>
+      <div className="meta">Contract assessment <b className={`assessment-tag ${kind}`}>{ASSESSMENTS[kind]}</b>
         {(kind === "bug" || kind === "conditional") && <SeverityMark severity={claim.severity} />}
       </div>
-      {!assessment ? <p>No reader assessment of the practical meaning is recorded.</p>
+      {!assessment ? <p>No contract assessment is recorded.</p>
         : kind === assessment.kind ? <p><Prose text={assessment.reason} /></p>
-        : <details><summary>{assessment.stale ? "The evidence or explanation changed. Show the earlier opinion." : "The evidence is incomplete. Show the reader’s opinion."}</summary>
+        : <details><summary>{assessment.stale ? "The evidence or explanation changed. Show the earlier opinion." : "The evidence is incomplete. Show the recorded opinion."}</summary>
           <p><Prose text={assessment.reason} /></p>
         </details>}
-      {assessment && <p className="faint">This judgment may be AI-written. It cannot change a checker verdict.</p>}
+      {assessment && <p className="faint">This opinion may be AI-written. It is separate from the statement review and cannot change the checker verdict.</p>}
       {gaps.length > 0 && <div className="evidence-gaps">
         <b>Why this result is a draft</b>
         <ul>{gaps.map((gap, i) => <li key={i}>{gap}</li>)}</ul>

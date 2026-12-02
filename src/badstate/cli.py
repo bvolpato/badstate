@@ -25,7 +25,7 @@ from .blobs import BlobStore
 from .engines import Context
 from .engines.trace import read_log
 from .hosts import Host, Worker, down_hosts, load_hosts
-from .ledger import Ledger, LedgerError
+from .ledger import Ledger, LedgerError, exclusive_edit
 from .paths import bundled_examples, checkout, repo_root, use_ledger
 from .privacy import audit, scan
 from .published import verdict_problems
@@ -162,9 +162,10 @@ def assess(
     ledger = open_ledger()
     if ledger.published:
         raise typer.BadParameter("Record assessments in a private ledger.")
-    system, claim = ledger.find(reference)
-    item = system_status(Context(system, BlobStore()))[claim.id]
-    assessment.save(item, kind, reason)
+    with exclusive_edit(ledger.root):
+        system, claim = ledger.find(reference)
+        item = system_status(Context(system, BlobStore()))[claim.id]
+        assessment.save(item, kind, reason)
     console.print(f"{system.slug}/{claim.id}: {kind}", markup=False)
 
 
@@ -546,14 +547,21 @@ def one_system(ledger: Ledger, slug: str) -> str:
 
 def show_summary(root: Path, slug: str) -> None:
     ledger = Ledger(root)
-    found = system_status(Context(ledger.systems[slug], BlobStore(), ledger.published))
+    active = {claim.id for _, claim in select(ledger, [slug])}
+    statuses = system_status(Context(ledger.systems[slug], BlobStore(), ledger.published))
+    found = {key: item for key, item in statuses.items() if key in active}
     for claim_id, item in found.items():
         color = COLORS.get(item.verdict, "white")
         evidence = ", ".join(
             f"{check.check.id}: {check.strength or check.verdict} ({check.subject})"
             for check in item.checks
         )
-        mark = " [red]finding[/]" if item.finding else ""
+        mark = " [red]code counterexample[/]" if item.finding else ""
+        if item.gaps:
+            mark += " [yellow]draft[/]"
+        if opinion := assessment.read(item):
+            label = "stale assessment" if opinion["stale"] else opinion["kind"]
+            mark += f" ({'likely bug' if label == 'bug' else label})"
         console.print(
             f"[{color}]{item.verdict:9}[/] {claim_id} {escape(item.claim.title)}  [dim]{evidence}[/]{mark}"
         )
@@ -637,17 +645,18 @@ def drive(
         raise RuntimeError(
             "No eligible worker. Enable a local worker or select --hosts explicitly."
         )
-    report = driver.drive(
-        root,
-        slug,
-        chosen,
-        agent,
-        calls,
-        claims,
-        model,
-        focus=question,
-        say=lambda line: console.print(line, highlight=False, markup=False),
-    )
+    with exclusive_edit(root):
+        report = driver.drive(
+            root,
+            slug,
+            chosen,
+            agent,
+            calls,
+            claims,
+            model,
+            focus=question,
+            say=lambda line: console.print(line, highlight=False, markup=False),
+        )
     console.print(f"\n{report.calls} calls. {report.stopped}", highlight=False, markup=False)
     draw(Ledger(root), slug, chosen)
     page = root / REPORT

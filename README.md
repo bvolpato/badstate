@@ -59,7 +59,7 @@ badstate serve                            # Browse this ledger on the local mach
 badstate report --out page.html           # Write a private report that works offline.
 ```
 
-On the evidence board, filter by project, reader assessment or draft status. Select a main run or control to see its inputs, outcome and available trace. The page distinguishes a code sample, an exhaustive search within bounds and a proof about a formal statement. Charts can combine states to make a trace easier to follow.
+On the evidence board, filter by project, contract assessment or draft status. Select a main run or control to see its inputs, outcome and available trace. The page distinguishes a code sample, an exhaustive search within bounds and a proof about a formal statement. Charts can combine states to make a trace easier to follow.
 
 Discovery uses source patterns and the questions that an agent proposes. It can miss bugs. A counterexample disproves one claim. A reader checks whether the behavior violates a real contract and whether callers can reach it. [The discovery guide](docs/DRIVE.md) explains how to extend a search and what leaves your machine.
 

@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from badstate import assessment, snapshot, wins
 from badstate.cli import app, select
 from badstate.engines import ENGINES
-from badstate.ledger import Ledger, LedgerError
+from badstate.ledger import Ledger, LedgerError, exclusive_edit
 from badstate.public import public_claim, public_index
 from badstate.records import Trace
 from badstate.status import CellStatus
@@ -80,6 +80,17 @@ def test_parking_skips_bulk_work_without_changing_recorded_evidence(ledger):
     assert snapshot.index(ledger, states, live=False)["systems"][0]["claims"]
     add_note(ledger, "t/T-001", "clear")
     assert len(select(ledger, [])) == 1
+
+
+def test_interactive_edits_wait_for_the_driver(ledger, monkeypatch):
+    monkeypatch.setenv("BADSTATE_LEDGER", str(ledger.root))
+    args = ["assess", "T-001", "--kind", "unresolved", "--reason", "No runs yet."]
+    with exclusive_edit(ledger.root):
+        with pytest.raises(LedgerError, match="Another writer"):
+            add_note(ledger, "T-001", "park")
+        assert CliRunner().invoke(app, args).exit_code != 0
+    assert not Ledger(ledger.root).systems["t"].assessments
+    assert CliRunner().invoke(app, args).exit_code == 0
 
 
 def test_negative_control_must_fail_for_the_named_reason_on_every_host(model, tmp_path):

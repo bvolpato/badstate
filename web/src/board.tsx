@@ -48,7 +48,7 @@ export function Board({ index, filters, setFilters }: {
             {index.systems.map((item) => <option key={item.slug} value={item.slug}>{item.title}</option>)}
           </select>
         </label>
-        <label>Reader assessment
+        <label>Contract assessment
           <select value={filters.assessment} onChange={(event) => update({ assessment: event.target.value })}>
             <option value="">All assessments</option>
             {Object.entries(ASSESSMENTS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
@@ -83,7 +83,7 @@ export function Board({ index, filters, setFilters }: {
         <span role="status">{results.length} {results.length === 1 ? "claim" : "claims"} shown</span>
         {parked > 0 && <span>{parked} parked {parked === 1 ? "claim" : "claims"} excluded</span>}
         {Object.values(filters).some(Boolean) && <button onClick={() => setFilters(ALL_CLAIMS)}>Clear filters</button>}
-        <span>Counts refer to claims. Several may describe one defect. Reader assessments may be AI-written.</span>
+        <span>Counts refer to claims. Several may describe one defect. Assessments may be AI-written.</span>
       </div>
       {results.length === 0 ? <p className="lead">No active claims match this view.</p> : <>
         <details>

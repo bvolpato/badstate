@@ -457,7 +457,8 @@ def reference_errors(
             elif kind == "obligation":
                 check_id, _, item = rest.partition("/")
                 good = check_id in checks and any(
-                    row["id"] == item for row in checks[check_id].check.config["obligations"]
+                    row["id"] == item
+                    for row in checks[check_id].check.config.get("obligations", [])
                 )
             elif kind == "step":
                 where, _, number = rest.partition("#")

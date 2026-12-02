@@ -11,8 +11,8 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from badstate import assessment, intake, leads, runner, snapshot
 from badstate import drive as driver
-from badstate import intake, leads, runner
 from badstate.blobs import BlobStore
 from badstate.cli import app
 from badstate.engines import ENGINES, Context
@@ -324,6 +324,60 @@ def test_an_agent_takes_each_step_once(started):
     )
     assert status.verdict == "holds" and status.checks[0].controls == "passed"
     assert status.checks[0].review.verdict == "faithful"
+
+
+def test_the_explainer_can_assess_a_run_without_another_call(started):
+    agent = Script(started)
+    explain = agent.explainer
+
+    def reply():
+        explain()
+        return '{"kind":"unresolved","reason":"Only one host ran the case."}'
+
+    agent.explainer = reply
+    report, _ = run(started, agent, calls=5)
+    result = snapshot.statuses(Ledger(started))["app"]["AP-001"]
+    assert report.calls == 5 and result.verdict == "holds"
+    assert assessment.read(result) == {
+        "kind": "unresolved",
+        "reason": "Only one host ran the case.",
+        "stale": False,
+    }
+    saved = agent.base / "assessments" / "AP-001.yaml"
+    assessment.save(result, "unresolved", "Keep this judgment.")
+    before = saved.read_bytes()
+    (agent.base / "explain" / "AP-001.yaml").unlink()
+    run(started, agent, calls=1)
+    assert saved.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["bug", "supported"])
+def test_an_explainer_cannot_promote_an_unconfirmed_run(started, kind):
+    agent = Script(started)
+    explain = agent.explainer
+
+    def reply():
+        explain()
+        return json.dumps({"kind": kind, "reason": "It ran."})
+
+    agent.explainer = reply
+    report, _ = run(started, agent)
+    assert report.notes and not Ledger(started).systems["app"].assessments
+
+
+def test_an_invalid_obligation_reference_returns_to_the_explainer(started):
+    agent = Script(started)
+    explain = agent.explainer
+
+    def reply():
+        explain()
+        path = agent.base / "explain" / "AP-001.yaml"
+        path.write_text(path.read_text().replace("check:code", "obligation:code/absent"))
+        return '{"kind":"unresolved","reason":"Only one host ran the case."}'
+
+    agent.explainer = reply
+    report, _ = run(started, agent, calls=5)
+    assert "explainer" in report.stopped and not Ledger(started).systems["app"].assessments
 
 
 def test_more_attempts_from_one_host_cannot_repeat_the_confirmation_step_forever(started):

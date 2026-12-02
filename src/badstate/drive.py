@@ -15,16 +15,18 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import get_args
 
 import yaml
 
+from . import assessment, snapshot
 from .hosts import Host
 from .intake import SOURCES, write_copy
-from .ledger import Ledger, SystemDir
+from .ledger import Ledger, LedgerError, SystemDir
 from .paths import state_dir
-from .records import Review
+from .records import AssessmentKind, Review
 from .runner import run as run_checks
-from .steps import Planner, Step, prompt
+from .steps import Planner, Step, prompt, untold
 
 # The agent reads the ledger and its copy of the source, edits files, and has no shell and no web.
 CLAUDE = ["claude", "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence"]
@@ -267,6 +269,38 @@ def record_review(ledger: Ledger, step: Step, reply: str, agent: str) -> str:
     return record.verdict
 
 
+def record_assessment(ledger: Ledger, step: Step, reply: str) -> str:
+    """Accept an optional private judgment only after the explanation is complete."""
+    if ledger.published or not reply.strip():
+        return ""
+    try:
+        data = json.loads(reply.strip().rsplit("\n", 1)[-1])
+    except ValueError:
+        return ""
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"kind", "reason"}
+        or data["kind"] not in get_args(AssessmentKind)
+        or not isinstance(data["reason"], str)
+    ):
+        return "The explainer gave no valid assessment."
+    try:
+        system, claim = ledger.find(step.ref)
+        if claim.id in system.assessments:
+            return ""
+        found = snapshot.statuses(ledger)
+        status = found[step.slug][claim.id]
+        told = system.explanations.get(claim.id)
+        if not told or untold(told, status) or snapshot.reference_errors(told, status, found):
+            return "Complete the explanation before recording an assessment."
+        assessment.save(status, data["kind"], data["reason"], replace=False)
+    except FileExistsError:
+        return ""
+    except LedgerError as error:
+        return str(error)
+    return ""
+
+
 def drive(
     root: Path,
     slug: str,
@@ -348,6 +382,13 @@ def drive(
             shown = ", ".join(name.removeprefix(f"systems/{slug}/") for name in changed)
             say(f"  {shown or 'nothing changed'} ({took})")
             notes = changes_to_see(facts, claim_facts(root, slug))
+            if (
+                step.role == "explainer"
+                and changed
+                and not violations
+                and (issue := record_assessment(Ledger(root), step, reply))
+            ):
+                notes.append(f"{step.ref}: {issue}")
             report.notes += notes
             for note in notes:
                 say(f"  note: {note}")

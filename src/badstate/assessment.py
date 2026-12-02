@@ -1,4 +1,4 @@
-"""Separate a reader's judgment about a contract from the checker verdict."""
+"""Separate a judgment about a contract from the checker verdict and statement review."""
 
 import yaml
 
@@ -88,7 +88,7 @@ def read(status: ClaimStatus) -> dict | None:
     }
 
 
-def save(status: ClaimStatus, kind: AssessmentKind, reason: str) -> None:
+def save(status: ClaimStatus, kind: AssessmentKind, reason: str, *, replace: bool = True) -> None:
     if not reason.strip():
         raise LedgerError("Explain the contract and the limits of the evidence.")
     error = objection(status, kind)
@@ -97,5 +97,7 @@ def save(status: ClaimStatus, kind: AssessmentKind, reason: str) -> None:
     record = Assessment(kind=kind, reason=reason.strip(), digest=basis(status))
     path = status.system.file(f"assessments/{status.claim.id}.yaml")
     path.parent.mkdir(exist_ok=True)
-    path.write_text(yaml.safe_dump(record.model_dump(), sort_keys=False, width=100))
+    text = yaml.safe_dump(record.model_dump(), sort_keys=False, width=100)
+    with path.open("w" if replace else "x") as stream:
+        stream.write(text)
     status.system.assessments[status.claim.id] = record

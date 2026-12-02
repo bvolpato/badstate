@@ -29,6 +29,15 @@ READER_REPLY = (
     '{"verdict": "faithful", "notes": "what you compared, and what you found"}. '
     "The verdict is faithful, partial, or unfaithful."
 )
+ASSESSMENT_REPLY = (
+    "After writing the explanation, end your reply with one JSON line such as "
+    '{"kind":"unresolved","reason":"Only one host ran this case."}. '
+    "Use bug for a witnessed contract violation on the declared code, conditional for a "
+    "counterexample that depends on a disputed promise or test setup, expected for permitted "
+    "behavior, supported for a claim that holds in scope, or unresolved when evidence is missing. "
+    "Bug and supported require full evidence on two hosts. Name the caller, promise and main limit. "
+    "The judgment stays private. Do not write it to a file."
+)
 REVIEW = (
     "You must not be the author of the statement. If you wrote it, give this step to a new agent that has not seen "
     "your work. Record the reading with `badstate review {step.ref} {step.check} --reader NAME --author modeler "
@@ -384,6 +393,8 @@ def prompt(ledger: Ledger, step: Step, headless: bool, focus: str = "") -> str:
     parts = [role, f"## Your task\n\n{step.task}"]
     if step.role == "reader":
         parts[1] += "\n\n" + (READER_REPLY if headless else REVIEW.format(step=step))
+    if step.role == "explainer" and headless and step.claim not in system.assessments:
+        parts[1] += "\n\n" + ASSESSMENT_REPLY
     rules = [
         f"- You are in the root of a ledger. The pinned source is in `{SOURCES}/{step.slug}`, and its line numbers are right. "
         "Give this path to each search, because a search of the whole ledger leaves it out.",
@@ -441,6 +452,14 @@ def findings(system: SystemDir, step: Step) -> str:
     ]
     for check in status.checks:
         if step.check in ("", check.check.id):
+            if step.role == "explainer":
+                rows.append(
+                    f"{check.check.id} covers {check.subject}. "
+                    f"Host confirmations per case (minimum): {check.confirmations}. "
+                    + " ".join(check.gaps)
+                )
+                if check.review and not check.review_stale:
+                    rows.append(f"Reader assessment of the statement: {check.review.notes}")
             for cell in check.cells:
                 expect = cell.cell.expect if cell.cell.role == "control" else check.check.expect
                 best = cell.best

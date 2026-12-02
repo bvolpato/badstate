@@ -24,6 +24,8 @@ Run these commands in the directory of the ledger.
 
 **With a headless agent.** Name the agent only when you are ready to send source to its provider. Use `--calls` to set a budget for each invocation.
 
+Give the driver exclusive use of the ledger. During an agent call it can revert concurrent file edits. The CLI blocks concurrent assessments, steering notes and other driver runs in the same ledger. Wait for the driver to stop before using an editor or other commands that write files.
+
 ```sh
 badstate drive project --show                                # Preview the next step.
 badstate drive project --agent claude --calls 12             # Start or resume.
@@ -45,6 +47,8 @@ badstate step --claims 6
 ```
 
 Read the result with `badstate status`, or open the pages with `badstate serve`. `badstate serve ~/badstate` shows all ledgers of that folder.
+
+For a new explanation, the headless driver asks the explainer to assess the contract in the same call. Badstate checks the proposed label against the evidence and saves it privately. If the reply is missing or invalid, the claim remains unassessed. The driver never replaces an existing assessment. Use `badstate assess` to record or revise one yourself. The [evidence rules](EVIDENCE.md) explain why a code counterexample can be expected behavior.
 
 ## The page
 
