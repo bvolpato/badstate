@@ -19,7 +19,7 @@ from pydantic_core import ErrorDetails
 from . import toolchains
 from .canon import digest, sha256
 from .published import Published
-from .records import Attempt, Check, Claim, Explanation, Record, Review, System
+from .records import Assessment, Attempt, Check, Claim, Explanation, Record, Review, System
 
 
 class LedgerError(Exception):
@@ -73,9 +73,15 @@ class SystemDir:
 
     @cached_property
     def claims(self) -> dict[str, Claim]:
-        paths = sorted((self.path / "claims").glob("*.yaml"))
-        claims = [read_record(Claim, path) for path in paths]
-        return {claim.id: claim for claim in claims}
+        claims = {}
+        for path in sorted((self.path / "claims").glob("*.yaml")):
+            claim = read_record(Claim, path)
+            if claim.id != path.stem:
+                raise LedgerError(f"{shown(path)}: expected claim ID {path.stem}")
+            if len({check.id for check in claim.checks}) != len(claim.checks):
+                raise LedgerError(f"{shown(path)}: duplicate check ID")
+            claims[claim.id] = claim
+        return claims
 
     @cached_property
     def explanations(self) -> dict[str, Explanation]:
@@ -87,6 +93,13 @@ class SystemDir:
     def reviews(self) -> list[Review]:
         paths = sorted((self.path / "reviews").glob("*.yaml"))
         return [read_record(Review, path) for path in paths]
+
+    @cached_property
+    def assessments(self) -> dict[str, Assessment]:
+        return {
+            path.stem: read_record(Assessment, path)
+            for path in (self.path / "assessments").glob("*.yaml")
+        }
 
     def attempts(self, claim_id: str) -> list[Attempt]:
         paths = sorted((self.path / "attempts" / claim_id).glob("*.json"))
@@ -125,6 +138,15 @@ class SystemDir:
 
     def covered_files(self, check: Check) -> list[str]:
         """Every file that can change what a check means, except the proofs of obligations."""
+        from .engines.base import merge
+
+        names = self._variant_files(check)
+        for control in check.controls:
+            variant = check.model_copy(update={"config": merge(check.config, control.set)})
+            names += self._variant_files(variant)
+        return list(dict.fromkeys(names))
+
+    def _variant_files(self, check: Check) -> list[str]:
         config, names = check.config, self.statement_files(check)
         names += config.get("lib", []) + list(config.get("overlay", {}).values())
         if "events" in config:
@@ -138,7 +160,7 @@ class SystemDir:
                 for path in sorted(base.rglob("*"))
                 if path.is_file() and "target" not in path.relative_to(base).parts
             ]
-        return list(dict.fromkeys(names))
+        return names
 
     def statement_digest(self, claim: Claim, check: Check) -> str:
         """A review becomes stale when anything that gives a check its meaning changes."""
@@ -152,13 +174,19 @@ class SystemDir:
         extra = {}
         if check.validated_by:
             extra["validated_by"] = check.validated_by
-        if check.config.get("tools") and self.file("tools.toml").exists():
+        tools = check.config.get("tools") or any(item.set.get("tools") for item in check.controls)
+        if tools and self.file("tools.toml").exists():
             extra["tools"] = sha256(self.read("tools.toml"))
+        settings = check.model_dump(mode="json", include=keep)
+        for control in settings["controls"]:
+            if not control["violated"]:
+                # Preserve reviews made before controls could name a required violation.
+                del control["violated"]
         return digest(
             {
                 "statement": claim.statement,
                 "config": config,
-                "check": check.model_dump(mode="json", include=keep),
+                "check": settings,
                 "commit": self.system.source.commit,
                 **extra,
                 "files": {name: sha256(self.read(name)) for name in self.covered_files(check)},

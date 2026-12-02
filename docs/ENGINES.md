@@ -4,9 +4,15 @@ An engine turns a check into jobs and turns results into verdicts. The contract 
 
 A check makes one cell per point of its `matrix`, and one cell per control. Each cell is one job. `safe_when` marks the points of a matrix that must hold. Every other point must be refuted.
 
+## Check a saved result
+
+In a private ledger, run `badstate recheck CLAIM-ID` to compare the current records with the original worker output. Omit the ID to check the whole ledger. This command rebuilds the jobs from local inputs and checks the saved tool digests, host, and output checksums. It applies the current parser to each conclusive result from the primary checker. It reports changes to the verdict, strength, or evidence, even if the job ID stayed the same.
+
+This command starts no jobs. It needs the original local queue and saved output. It skips stale records and reports any case without a current conclusive result. An unchanged result still depends on the correctness of the harness or model. For a new execution, use `badstate check CLAIM-ID --force --confirm 2`. For a published results repository, use `badstate verify .`.
+
 ## TLA+ (`tlc`)
 
-TLC explores every state within the bounds. The result is `bounded`.
+For a `bounded` result that holds, TLC must check a property, visit at least one state, and finish with no states left to explore. A counterexample includes the sequence of states. A liveness counterexample also shows where the sequence repeats. Simulation can find a counterexample, but it cannot establish that the property holds.
 
 To make a counterexample readable, give the model a variable `act`, a record with `name`, `actor`, and other values. A `from` value names an earlier step whose effect this step observes. Use `view` to keep `act` out of the state. In the claim, `narrate` has one sentence per action, with values such as `{act.val}`.
 
@@ -16,7 +22,7 @@ Distribution: each matrix point and each control is one job. Split a large model
 
 ### A second checker (experimental)
 
-[everystate](https://github.com/mattzcarey/everystate) is a checker for TLA+ in Rust. It reads the same files as TLC and writes the same messages, so it can check every TLA+ model and every trace. It is young and its support here is experimental. It runs only if you ask for it.
+[everystate](https://github.com/mattzcarey/everystate) is an experimental second checker for TLA+. It runs only if you ask for it. It accepts the same input files as TLC, but the two checkers do not support every feature in the same way.
 
 ```sh
 badstate check --backend everystate CLAIM-ID   # only everystate
@@ -25,7 +31,7 @@ badstate compare                               # where they disagree
 badstate compare --binary ./everystate         # a local build against the recorded verdicts
 ```
 
-TLC makes the verdict. everystate can contradict it, and cannot make one or confirm one. A different verdict is a `conflict`. A different number of states in a complete search is also a `conflict`: one search has a fault, or the two read the model differently. If the difference is in everystate, delete its attempt from the ledger.
+TLC determines the verdict. A run with everystate does not count as a second host. If the two verdicts differ, badstate reports a `conflict`. If both searches complete but visit different numbers of states, badstate also reports a `conflict`. Keep both results and investigate the difference before relying on either one.
 
 `--binary` runs on this machine in the sandbox of the worker, and writes nothing to the ledger. Use it to find faults in a new version of everystate.
 
@@ -62,11 +68,13 @@ An obligation with `control: true` proves that a wrong program or a missing cond
 
 ## Z3 (`smt`)
 
-The file states the negation of the claim. `unsat` means that the claim holds.
+The file states the negation of the claim. If Z3 returns `unsat`, the claim holds under the assumptions in the query. List scalar names in `show` so a `sat` answer includes a readable witness. Without that witness, badstate returns `inconclusive`. After `unsat`, Z3 can report that no model is available. Only this specific error is expected.
 
 ## Python (`python`)
 
-A script checks real code and prints one line: `BADSTATE {"verdict": ..., "strength": ..., "summary": ...}`. A script can also print `steps` for the trace viewer. `tools` adds pinned programs, such as a released binary, Go, or Node.
+A Python or Cargo harness must exit successfully and print exactly one `BADSTATE` report. For `holds`, it must report a positive number of cases or executions. For `refuted`, it must supply a counterexample or a trace. Its strength can be `sampled` or `bounded`. A reader must check that the stated bounds match the search and that the harness checks the intended property.
+
+When a harness starts another test program, it must check that the child exits successfully before forwarding its report. Badstate sees only the exit status of the harness. `tools` adds pinned programs, such as a released binary, Go, or Node.
 
 `pinned` gives the script the pinned source, and `slice` gives it single files. A `patch` in a control edits them. So a script can build and test a program in any of these languages, and a control can remove a guard from the real code. `badstate guide python` has an example.
 
@@ -82,7 +90,7 @@ The crate is in the system, or the engine takes files from the pinned source wit
 
 ## Traces (`trace`)
 
-A log of the real program becomes a TLA+ module. The trace module applies one event per step, with the same rules as the protocol model. TLC reports the first event that the rules forbid. everystate can check the same trace.
+A log of the real program becomes a TLA+ module. The trace module applies one event per step, using the rules of the protocol model. The search depth must account for the initial state and all events. A reader checks that the model actually consumes each event. A successful check supports only the recorded behavior. If a rule blocks the next event, badstate shows its position in the log. everystate can check the same trace.
 
 ## Not here yet
 

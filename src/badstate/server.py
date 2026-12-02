@@ -12,10 +12,10 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import onefile, snapshot
-from .ledger import Ledger
+from .ledger import Ledger, LedgerError
 from .public import public_claim, public_index
 from .queue import Queue
-from .shelf import Shelf
+from .shelf import Shelf, ShelfError
 from .steering import add_note
 
 STATIC = onefile.STATIC
@@ -23,6 +23,9 @@ STATIC = onefile.STATIC
 
 def build_app(*folders: Path) -> Starlette:
     shelf = Shelf(list(folders))
+
+    def unavailable(_request: Request, error: Exception) -> Response:
+        return JSONResponse({"error": str(error)}, status_code=503)
 
     def index(_request: Request) -> Response:
         return JSONResponse(shelf.index(live=True))
@@ -66,6 +69,7 @@ def build_app(*folders: Path) -> Starlette:
         return FileResponse(STATIC / "index.html")
 
     app = Starlette(
+        exception_handlers={ShelfError: unavailable, LedgerError: unavailable},
         routes=[
             Route("/", home),
             Route("/data/index.json", index),
@@ -73,7 +77,7 @@ def build_app(*folders: Path) -> Starlette:
             Route("/data/live.json", live),
             Route("/api/steer", steer, methods=["POST"]),
             Mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False)),
-        ]
+        ],
     )
     return HostGuard(app)
 
@@ -101,12 +105,19 @@ def serve(folders: list[Path], port: int) -> None:
 def report(roots: list[Path]) -> str:
     """One HTML file with every page in it. It works without a server."""
     shelf = Shelf(roots)
-    data: dict[str, object] = {"data/index.json": {**shelf.index(live=True), "live": False}}
-    for _, statuses in shelf.all():
+    pages = shelf.all()
+    index = shelf.index(live=True)
+    visible = {claim["ref"] for system in index["systems"] for claim in system["claims"]}
+    data: dict[str, object] = {"data/index.json": {**index, "live": False}}
+    for _, statuses in pages:
         for slug, claims in statuses.items():
             for claim_id, status in claims.items():
+                if f"{slug}/{claim_id}" not in visible:
+                    continue
                 detail = snapshot.claim_detail(slug, status, code=True)
                 data[f"data/claims/{slug}/{claim_id}.json"] = detail
+    if pages != shelf.all():
+        raise ShelfError("A ledger changed while building the report. Try again.")
     return onefile.build(data)
 
 

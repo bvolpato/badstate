@@ -52,7 +52,8 @@ export function Storyline({ trace, step, onStep }: { trace: Trace; step: number;
       {trace.steps.map((item, i) => {
         const before = trace.steps[i - 1]?.state ?? {};
         const found: Change[] = [];
-        if (i > 0) for (const key of Object.keys(item.state)) changesOf(before[key], item.state[key], key, found);
+        if (i > 0) for (const key of new Set([...Object.keys(before), ...Object.keys(item.state)]))
+          changesOf(before[key], item.state[key], key, found);
         const bad = item.index === last && Boolean(trace.violated);
         const lane = Math.max(0, lanes.indexOf(item.actor));
         return (
@@ -61,21 +62,21 @@ export function Storyline({ trace, step, onStep }: { trace: Trace; step: number;
             <span className="rails" aria-hidden>
               {lanes.map((actor, at) => <i key={actor} style={{ gridColumn: at + 1 }} className={at === lane && item.actor ? "on" : ""} />)}
             </span>
-            <span className="number">{item.index}</span>
+            <button className="number" aria-label={`Select step ${item.index}`}>{item.index}</button>
             <div className="what">
               <p><Prose text={item.text || (i === 0 ? "The start." : item.action)} />{item.source && item.source > 1 ? <span className="faint"> This depends on step {item.source}.</span> : null}</p>
               {bad && <p className="breaks">✕ {trace.violated.includes(" ") ? trace.violated : `This breaks ${trace.violated}.`}</p>}
               {trace.loop_to && item.index === last ? <p className="breaks">↻ From here the run goes back to step {trace.loop_to}, and repeats without end.</p> : null}
               {found.length > 0 && (
                 <p className="deltas">
-                  {found.slice(0, open === item.index ? 40 : 4).map((change) => (
+                  {found.slice(0, open === item.index ? found.length : 4).map((change) => (
                     <span key={change.path}><em>{change.path}</em> {change.before !== undefined && <><s>{change.before}</s> → </>}<b>{change.after}</b></span>
                   ))}
                   {found.length > 4 && open !== item.index && <button className="ref" onClick={(event) => { event.stopPropagation(); setOpen(item.index); }}>{found.length - 4} more</button>}
                 </p>
               )}
-              {i === 0 && Object.keys(item.state).length > 0 && (
-                <details onClick={(event) => event.stopPropagation()}><summary>the whole state</summary>
+              {Object.keys(item.state).length > 0 && (
+                <details onClick={(event) => event.stopPropagation()}><summary>Recorded state</summary>
                   <table className="state"><tbody>{Object.entries(item.state).map(([key, value]) => <tr key={key}><th>{key}</th><td>{show(value)}</td></tr>)}</tbody></table>
                 </details>
               )}
@@ -88,12 +89,12 @@ export function Storyline({ trace, step, onStep }: { trace: Trace; step: number;
 }
 
 /** Scroll the current step into view inside its own box, without a jump of the page. */
-export function useFollow(step: number) {
+export function useFollow(step: number, run?: string) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = box.current?.querySelector<HTMLElement>(".beat.now");
     if (element && box.current && box.current.scrollHeight > box.current.clientHeight)
-      box.current.scrollTo({ top: element.offsetTop - box.current.clientHeight / 3, behavior: "smooth" });
-  }, [step]);
+      box.current.scrollTo({ top: element.offsetTop - box.current.clientHeight / 3 });
+  }, [step, run]);
   return box;
 }

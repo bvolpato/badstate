@@ -3,6 +3,7 @@
 results/<month>/<slug>/result.json   one result: its text, its evidence, its jobs, and its files
 results/<month>/<slug>/README.md     the same for a reader
 index.jsonl                          one line per result. Machine-written
+scope.json                           optional later notes, keyed by result ID and bound to its digest
 systems/ and rerun/                  the ledger, and scripts that run without badstate
 
 A result is final. It keeps the identity of each job and the digest of each file, so a later version of
@@ -18,7 +19,14 @@ from .canon import sha256
 
 FORMAT = 1
 # Files that grow with later results, so no result owns them.
-SHARED = ("README.md", "index.jsonl", "LICENSE", "LICENSE-TEXT.md", "rerun/TOOLS.md")
+SHARED = ("README.md", "index.jsonl", "scope.json", "LICENSE", "LICENSE-TEXT.md", "rerun/TOOLS.md")
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate key")
+    return values
 
 
 def month_of(record: dict[str, Any]) -> str:
@@ -41,6 +49,29 @@ class Published:
     @property
     def exists(self) -> bool:
         return (self.root / "index.jsonl").is_file()
+
+    @cached_property
+    def scope_notes(self) -> dict[str, str]:
+        """Later editorial notes. They never enter a result's evidence or verdict."""
+        path = self.root / "scope.json"
+        if not path.exists():
+            return {}
+        notes = json.loads(path.read_text(), object_pairs_hook=_unique_keys)
+        if not isinstance(notes, dict):
+            raise ValueError("expected an object keyed by result ID")
+        found = {}
+        for name, note in notes.items():
+            if name not in self.results:
+                raise ValueError(f"unknown result {name!r}")
+            if not isinstance(note, dict) or set(note) != {"digest", "text"}:
+                raise ValueError(f"{name} needs a digest and text")
+            if note["digest"] != self.results[name]["digest"]:
+                raise ValueError(f"{name} has a different result digest")
+            text = note["text"]
+            if not isinstance(text, str) or not text.strip() or not text.isprintable():
+                raise ValueError(f"{name} needs a nonempty line of text")
+            found[name] = text.strip()
+        return found
 
     @cached_property
     def jobs(self) -> dict[tuple[str, str], str]:
@@ -82,6 +113,10 @@ class Published:
     def file_problems(self, names: set[str] | None = None) -> list[str]:
         """Files that a result names, and that are missing or different. Files that no result names."""
         problems = []
+        try:
+            _ = self.scope_notes
+        except (OSError, ValueError) as error:
+            problems.append(f"scope.json: {error}")
         for name, row in self.results.items():
             if names is not None and name not in names:
                 continue
@@ -128,17 +163,26 @@ def verdict_problems(
                 problems.append(
                     f"{name}: {reference} is {status.verdict}, not {evidence['verdict']}"
                 )
+            if (
+                status.claim.statement != evidence["statement"]
+                or status.finding != evidence["finding"]
+            ):
+                problems.append(f"{name}: {reference} disagrees with the published claim.")
+            if {check.check.id for check in status.checks} != set(evidence["checks"]):
+                problems.append(f"{name}: {reference} has a different set of checks.")
+                continue
             for check in status.checks:
                 where = f"{name}: {reference}/{check.check.id}"
                 wanted = evidence["checks"][check.check.id]
                 if (check.verdict, check.strength) != (wanted["verdict"], wanted["strength"]):
                     problems.append(f"{where} is {check.verdict} and {check.strength}")
-                if check.confirmations < 2:
-                    problems.append(f"{where} has {check.confirmations} hosts")
-                if check.controls != "passed":
-                    problems.append(f"{where} has controls that are {check.controls}")
-                if check.review is None or check.review_stale or check.review.verdict != "faithful":
-                    problems.append(f"{where} has no faithful reading")
+                if check.subject != wanted["subject"]:
+                    problems.append(f"{where} has a different evidence subject.")
+                if {item.cell.variant: item.job_id for item in check.cells} != wanted["jobs"]:
+                    problems.append(f"{where} has different jobs.")
+                if check.review and check.review.digest != wanted["statement_digest"]:
+                    problems.append(f"{where} has a different reading.")
+                problems.extend(f"{where}: {gap}" for gap in check.gaps)
     return problems
 
 
@@ -151,9 +195,13 @@ def win_rows(published: Published, found: dict[str, dict[str, Any]]) -> list[dic
             slug, _, claim_id = reference.partition("/")
             verdicts[reference] = found[slug][claim_id].verdict
         hidden = ("evidence", "jobs", "statements", "files", "format", "engine")
+        note = published.scope_notes.get(row["id"], "")
+        limits = row.get("limits", "")
         rows.append(
             {
                 **{key: value for key, value in row.items() if key not in hidden},
+                "scope_note": note,
+                "limits": f"{limits} Later scope note. {note}".strip() if note else limits,
                 "state": "published",
                 "gates": [],
                 "disclosure": {"status": "public", "affects": "", "note": ""},

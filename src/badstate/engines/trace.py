@@ -35,27 +35,40 @@ def trace_module(events: list[dict[str, Any]], fields: list[str]) -> str:
 class TraceEngine(TlcEngine):
     name = "trace"
 
-    def refuse(self, context: Context, cell: Cell) -> str | None:
+    def events(self, context: Context, cell: Cell) -> list[dict[str, Any]]:
         events, _ = read_log(context.system.read(cell.config["events"]).decode())
-        return None if events else "the log has no events"
+        for change in cell.config.get("mutate", []):
+            events = mutate(events, change)
+        return events
+
+    def refuse(self, context: Context, cell: Cell) -> str | None:
+        return None if self.events(context, cell) else "the log has no events"
 
     def prepared(self, context: Context, cell: Cell) -> list[JobInput]:
         config = {**cell.config, "deadlock": True}
-        events, _ = read_log(context.system.read(config["events"]).decode())
-        for change in config.get("mutate", []):
-            events = mutate(events, change)
         question = Cell(cell.check, cell.variant, cell.role, config, cell.extra)
-        module = trace_module(events, config["fields"])
+        module = trace_module(self.events(context, cell), config["fields"])
         return [*super().prepared(context, question), context.text_input("TraceData.tla", module)]
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
         outcome = super().interpret(context, cell, result)
         if outcome.verdict == "holds":
+            count = len(self.events(context, cell))
+            if not count or outcome.stats.get("depth") != count + 1:
+                return Outcome(
+                    verdict="inconclusive",
+                    summary="The search depth does not match one step per log event.",
+                    stats={**outcome.stats, "events": count},
+                )
             outcome.strength = "sampled"
             outcome.summary = "The model explains every event of the log."
         elif outcome.verdict == "refuted":
             outcome.strength = "sampled"
-            outcome.summary = "The model forbids an event of the log."
+            if outcome.trace and outcome.trace.violated == "Deadlock":
+                event = len(outcome.trace.steps)
+                if event > len(self.events(context, cell)):
+                    return Outcome(verdict="inconclusive", summary="The model stops after the log.")
+                outcome.summary = f"The model cannot apply event {event} of the log."
             shorten(outcome)
         return outcome
 
@@ -68,6 +81,7 @@ def shorten(outcome: Outcome) -> None:
     for number, step in enumerate(kept, start=1):
         step.text = f"Event {step.index - 1} of the log: {step.action} by {step.actor or 'nobody'}."
         step.index, step.state, step.changed = number, {"event": step.index - 1}, []
+        step.source = None
     outcome.trace.steps = kept
 
 

@@ -11,10 +11,10 @@
 
 The results repository is separate for four reasons:
 
-1. **It cannot leak.** The publisher copies only the files that an approved claim names. The history of a private ledger never goes there.
+1. **It keeps private history separate.** The publisher copies approved files and records into another tree. Review the selected content before approving it, and run the privacy check before pushing.
 2. **It has another rhythm.** A result is final when it is published. The engine changes every day.
 3. **It has other terms.** Text is under CC BY 4.0, and code is under the MIT license.
-4. **It can be checked.** `rerun/` has plain shell scripts with pinned public tools. The repository is also a ledger, so `badstate verify` and `badstate check` work in it.
+4. **It can be checked.** `rerun/` has shell scripts with pinned public tools. Use `badstate verify .` to verify a release and `badstate check ID --try` to repeat a check without editing the release.
 
 ## Wins
 
@@ -22,9 +22,11 @@ A win is a file in `wins/`. It points at claims, and adds no evidence. `badstate
 
 | Gate | Passes when |
 | --- | --- |
-| verdict | Each check holds or is refuted |
+| claims | Each referenced claim exists, is active and has checks |
+| verdict | Each check has its expected conclusive result |
+| scope | The evidence supports the declared subject, and each search or test gives its bounds |
 | hosts | At least two hosts agree on each run |
-| controls | Each control gives its known answer, and each check has one |
+| controls | Each control gives its known answer, including any required violation. At least one expects the opposite answer. |
 | reader | A reader who did not write the statement found it faithful |
 | explained | Each claim has an explanation with references |
 | pinned | The evidence and the text did not change since the pin |
@@ -39,6 +41,10 @@ A win is a file in `wins/`. It points at claims, and adds no evidence. `badstate
 | ready | Only the approval is missing |
 | approved | `badstate publish` adds it |
 | published | The results repository has it |
+
+New approvals bind the content of the claims, their dependencies, explanations, readings, source files and conclusive records. A historical publication stays in the log. Before making a new copy, badstate checks the current approvals and embargoes again. If an old approval lacks the content digest, a person must approve the new copy. Keep the source ledger unchanged during publication.
+
+To clarify an existing release, put a scope note in the shared `scope.json`. Use the result ID as the key and include its original `digest` and the note in `text`. Keep the original release files unchanged. Derive the correction from already public evidence. New findings still need their own disclosure decision and approval.
 
 ## Disclosure
 

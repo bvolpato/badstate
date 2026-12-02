@@ -10,34 +10,48 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from .. import toolchains
 from ..canon import digest, sha256
 from ..ledger import LedgerError
 from ..paths import data_dir
 from ..protocol import JobInput, JobSpec, Limits, Result, Step
-from ..records import Outcome, Trace, TraceStep
+from ..records import Attempt, Outcome, Trace, TraceStep
 from .base import Cell, Context, Engine, unfinished
 
 
-def report(context: Context, result: Result) -> Outcome:
-    early = unfinished(result)
+def unique_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("The report contains a repeated field.")
+    return fields
+
+
+def report(context: Context, result: Result, steps: int = 1) -> Outcome:
+    early = unfinished(result, steps)
     if early:
+        if result.steps:
+            early.detail = context.read(result, f"step{len(result.steps) - 1}.stderr")[-3000:]
         return early
     last = len(result.steps) - 1
     text = context.read(result, f"step{last}.stdout")
     errors = context.read(result, f"step{last}.stderr")
     rows = [line for line in text.splitlines() if line.startswith("BADSTATE ")]
-    if len(rows) != 1 or result.steps[-1].exit != 0:
+    if (
+        len(rows) != 1
+        or any(step.exit for step in result.steps)
+        or "... truncated by badstate ..." in text
+    ):
         return Outcome(
             verdict="inconclusive",
             summary="The harness gave no verdict.",
             detail=(text[-1500:] + errors[-1500:]),
         )
     try:
-        return reported(json.loads(rows[0].removeprefix("BADSTATE ")))
-    except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as error:
+        data = json.loads(rows[0].removeprefix("BADSTATE "), object_pairs_hook=unique_fields)
+        # Reject NaN and infinities, which cannot be recorded as JSON numbers.
+        json.dumps(data, allow_nan=False)
+        return reported(data)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         return Outcome(
             verdict="inconclusive",
             summary="The harness printed a verdict that badstate cannot read.",
@@ -45,8 +59,36 @@ def report(context: Context, result: Result) -> Outcome:
         )
 
 
+def evidence_error(outcome: Outcome) -> str:
+    """Apply the same evidence rules to new reports and saved harness outcomes."""
+    if outcome.verdict == "inconclusive":
+        return ""
+    if outcome.strength not in ("sampled", "bounded"):
+        return "A harness can only report sampled or bounded evidence."
+    counts = [outcome.stats[key] for key in ("cases", "executions") if key in outcome.stats]
+    if any(type(count) is not int or count < 0 for count in counts):
+        return "Case counts must be nonnegative integers."
+    if outcome.verdict == "holds" and (not counts or min(counts) == 0):
+        return "Report how many cases or executions the harness checked."
+    steps = outcome.trace.steps if outcome.trace else []
+    if any(not step.action.strip() for step in steps):
+        return "Each step needs an action."
+    if outcome.verdict == "refuted" and not (outcome.counterexample or steps):
+        return "A refutation needs a counterexample or a trace."
+    return ""
+
+
+def checked_attempt(item: Attempt) -> Attempt:
+    """Show insufficient evidence as inconclusive without changing the saved record."""
+    if error := evidence_error(item.outcome):
+        outcome = Outcome(verdict="inconclusive", summary=error)
+        return item.model_copy(update={"outcome": outcome})
+    return item
+
+
 def reported(data: dict[str, Any]) -> Outcome:
     """The line of a harness as an outcome."""
+    verdict = data["verdict"]
     trace = None
     if data.get("steps"):
         previous: dict[str, Any] = {}
@@ -67,15 +109,18 @@ def reported(data: dict[str, Any]) -> Outcome:
             previous = state
         actors = list(dict.fromkeys(step.actor for step in steps if step.actor))
         trace = Trace(steps=steps, actors=actors, violated=data.get("violated", ""))
-    return Outcome(
-        verdict=data["verdict"],
-        strength=data["strength"],
+    outcome = Outcome(
+        verdict=verdict,
+        strength=None if verdict == "inconclusive" else data["strength"],
         summary=data["summary"],
         stats={key: data[key] for key in ("cases", "seed", "executions") if key in data},
         counterexample=data.get("counterexample"),
         exhibits=data.get("exhibits"),
         trace=trace,
     )
+    if error := evidence_error(outcome):
+        raise ValueError(error)
+    return outcome
 
 
 def arguments(config: dict[str, Any]) -> list[str]:
@@ -143,7 +188,7 @@ class PythonEngine(Engine):
         )
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
-        return report(context, result)
+        return report(context, result, 2 if cell.config.get("modules") else 1)
 
 
 def fetch_modules(modules: dict[str, Any]) -> Step:
@@ -282,7 +327,7 @@ class CargoEngine(Engine):
         )
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
-        return report(context, result)
+        return report(context, result, 5 if cell.config.get("driver") else 4)
 
 
 def pinned_input(context: Context, config: dict[str, Any]) -> JobInput:
@@ -292,6 +337,8 @@ def pinned_input(context: Context, config: dict[str, Any]) -> JobInput:
     key = digest([source.repo, commit or source.commit, paths or source.include])
     sha = context.blobs.named(key)
     if not sha:
+        if context.offline:
+            raise LedgerError("The pinned source archive is missing.")
         sha = context.blobs.put(pinned_archive(context, commit, paths))
         context.blobs.name(key, sha)
     return JobInput(path="src", sha256=sha, unpack=True)
@@ -315,7 +362,12 @@ def sliced_files(context: Context, config: dict[str, Any]) -> dict[str, str]:
     if not settings:
         return {}
     source = context.system.system.source
-    git = mirror(source.repo, commit := settings.get("commit", source.commit))
+    commit = settings.get("commit", source.commit)
+    git = (
+        ["git", "--no-lazy-fetch", "-C", str(mirror_path(source.repo))]
+        if context.offline
+        else mirror(source.repo, commit)
+    )
     found = {}
     for target, path in settings["files"].items():
         shown = subprocess.run([*git, "show", f"{commit}:{path}"], capture_output=True)

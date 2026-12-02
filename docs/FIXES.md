@@ -33,13 +33,21 @@ Write `fixes/F-NNN.yaml`. `badstate fixes` shows its gates.
 | --- | --- |
 | finding | The claim is refuted on code |
 | verified | Each claim in `verified_by` holds |
-| same-commit | Those claims name exactly the commit of the pull request |
+| same-commit | Each verification check uses the fix source and repeats at least one case that failed on the base |
 | solid | Each check has two hosts and working controls |
 | reader | Each check has a faithful review |
 | test | A regression test exists, and the record says how it fails before the fix |
 | gaps | The record says what was not validated |
 | authorized | A person allowed a message to this project |
 | privacy | The text has no private fact |
+
+Use `owner/project` for `repository` and full Git commit IDs for `base` and `commit`. Pin the finding to the base. All verification claims must use the same repository.
+
+For each Python or Cargo check in `verified_by`, use `pinned` with `commit` or `slice.files` with `slice.commit`. Every main run must use the fix commit. If you omit a revision, the engine uses the system pin. Add a control that selects the base and expects `refuted`. Keep the harness, input and other settings identical to one main run. For a matrix, select the matching point in the control's `constants`.
+
+The matched pair cannot patch the source. An overlay may add a test file. If it replaces a pinned file or the local mirror cannot verify the path, the gate stays closed. Models and proofs belong in `reasons`. A release binary can show the original failure, but verification needs source runs at both commits.
+
+The gate checks the configured inputs. The reader must check that the harness runs the intended code and that the base fails for the reported reason. Before opening or updating a pull request, compare its head with `commit`.
 
 ## The change
 

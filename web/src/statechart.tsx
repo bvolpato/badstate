@@ -47,7 +47,7 @@ export function chartOfTrace(trace: Trace, check: Check): [Node[], Edge[]] | nul
   let before = "";
   for (const step of trace.steps) {
     const lines = by.map((name) => short(`${name} = ${clean(JSON.stringify(step.state[name]) ?? "?")}`, 34));
-    const id = lines.join("|");
+    const id = JSON.stringify(by.map((name) => JSON.stringify(step.state[name])));
     const node = nodes.get(id) ?? { id, lines, note: "", tone: step.index === 1 ? "start" : "plain", start: step.index === 1, steps: [] };
     node.steps.push(step.index);
     nodes.set(id, node);

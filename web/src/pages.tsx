@@ -1,16 +1,14 @@
 import { useState } from "react";
 import { seconds, sourceLink } from "./data";
+import { gapsOf, refutedOnCode, scopesOf } from "./evidence";
 import { Graph } from "./graph";
-import { Badge, Mark, Prose, look } from "./parts";
+import { Badge, Mark, Prose, ScopeCorrection, look } from "./parts";
 import type { ClaimSummary, Index, Lab, LabPoint, Run, RunAttempt, System } from "./types";
-
-const strongest = (claim: ClaimSummary) =>
-  claim.evidence.map((item) => `${item.strength ?? item.verdict}, ${item.subject}`).join("; ");
 
 export function Overview({ index }: { index: Index }) {
   const [query, setQuery] = useState("");
   const claims = index.systems.flatMap((system) => system.claims);
-  const findings = claims.filter((claim) => claim.finding);
+  const findings = claims.filter(refutedOnCode);
   const tally = (verdict: string) => claims.filter((claim) => claim.verdict === verdict).length;
   const hosts = new Set(index.runs.flatMap((run) => run.hosts));
   const attempts = index.runs.reduce((sum, run) => sum + run.attempts.length, 0);
@@ -24,21 +22,10 @@ export function Overview({ index }: { index: Index }) {
     <article>
       <h1>{index.live ? "What we know" : "Results"}</h1>
       <p className="lead">
-        {claims.length} claims about {index.systems.length} systems. {tally("holds")} hold, and {tally("refuted")} are
-        refuted{findings.length > 0 && <>, {findings.length} of them on real code</>}. {attempts.toLocaleString("en-US")} checker runs on {hosts.size} machines support this.
+        {claims.length} claims about {index.systems.length} systems. {tally("holds")} hold in the scope of their checks. {tally("refuted")} have
+        counterexamples{findings.length > 0 && <>, including {findings.length} in code checks</>}. The ledger records {attempts.toLocaleString("en-US")} attempts on {hosts.size} hosts. <a href="#/board">Explore the evidence and its limits.</a>
       </p>
       <input className="search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search claims and results" aria-label="Search claims and results" />
-      {index.live && findings.length > 0 && (
-        <section>
-          <h2>Findings on real code</h2>
-          {findings.map((claim) => (
-            <div key={claim.ref} className="finding">
-              <h3><Mark verdict="refuted" /> <a href={`#/c/${claim.ref}`}>{claim.title}</a> <span className="faint">{claim.ref}</span></h3>
-              <p><Prose text={claim.statement} /> <em>This is false.</em></p>
-            </div>
-          ))}
-        </section>
-      )}
       {!index.live && wins.length > 0 && (
         <section>
           <h2>Published</h2>
@@ -46,6 +33,7 @@ export function Overview({ index }: { index: Index }) {
             <div key={win.id} className="found">
               <h3>{win.title}</h3>
               <div><p>{win.headline}</p>
+                <ScopeCorrection win={win} />
                 <p className="meta">{win.claims.map((ref) => <a key={ref} href={`#/c/${ref}`}><Mark verdict={win.verdicts[ref]} /> {ref.split("/")[1]}</a>)}</p></div>
             </div>
           ))}
@@ -78,12 +66,12 @@ function ClaimTable({ claims }: { claims: ClaimSummary[] }) {
   return (
     <table className="cells claims">
       <tbody>{claims.map((claim) => (
-        <tr key={claim.ref} onClick={() => { window.location.hash = `#/c/${claim.ref}`; }}>
+        <tr key={claim.ref}>
           <td className="id">{claim.id}</td>
-          <td><Badge verdict={claim.verdict} /></td>
+          <td><Badge verdict={claim.verdict} /> {gapsOf(claim).length > 0 && <span className="badge warning">Draft</span>}</td>
           <td><a href={`#/c/${claim.ref}`}>{claim.title}</a></td>
-          <td className="faint">{strongest(claim)}</td>
-          <td className="faint num">{Math.min(...claim.evidence.map((item) => item.confirmations))} hosts</td>
+          <td className="faint">{scopesOf(claim).map((name) => <div key={name}>{name}</div>)}</td>
+          <td className="faint num">{claim.evidence.length ? Math.min(...claim.evidence.map((item) => item.confirmations)) : 0} hosts</td>
         </tr>
       ))}</tbody>
     </table>
@@ -154,7 +142,7 @@ export function labFacts(lab: Lab) {
   return {
     axes, strength, verdictOf, safe, least,
     minimal: safe.filter((point) => strength(point) === least),
-    agree: lab.points.filter((point) => verdictOf(point) !== "conflict").length,
+    agree: lab.points.filter((point) => ["holds", "refuted"].includes(verdictOf(point))).length,
   };
 }
 
@@ -205,7 +193,7 @@ export function Lattice({ lab, matches = () => true }: { lab: Lab; matches?: (po
           </tr></tbody>
         </table></div>
       )}
-      <p className="faint">{minimal.includes(shown!) ? "This is the weakest safe choice. " : ""}Lines go to the choices that differ in one place. Point at a mark to see its choice.</p>
+      <p className="faint">{minimal.includes(shown!) ? "This choice has the fewest strong values among those that passed. " : ""}Lines go to the choices that differ in one place. Point at a mark to see its choice.</p>
     </>
   );
 }
@@ -218,8 +206,8 @@ export function LabPage({ lab }: { lab: Lab }) {
     <article>
       <p className="crumbs"><a href="#/">systems</a> / <a href={`#/s/${lab.system}`}>{lab.system}</a></p>
       <h1>{lab.title}</h1>
-      <p className="lead"><Prose text={lab.summary} /> {safe.length} of {lab.points.length} choices are safe. The weakest safe choice
-        has {least} strong {least === 1 ? "value" : "values"}.{lab.checks.length > 1 && ` ${lab.checks.length} checkers agree on ${agree} of ${lab.points.length} points.`}</p>
+      <p className="lead"><Prose text={lab.summary} /> {safe.length} of {lab.points.length} choices pass the configured checks.
+        {safe.length > 0 && ` The fewest strong values among those choices is ${least}.`}{lab.checks.length > 1 && ` ${lab.checks.length} checkers agree on ${agree} of ${lab.points.length} points.`}</p>
       <div className="filters">
         {axes.map((axis) => (
           <label key={axis}>{axis}
@@ -354,7 +342,7 @@ export function Timeline({ run }: { run: Run }) {
       </div>
       <p className="tip">{hover
         ? <><Mark verdict={hover.verdict} /> <b>{hover.ref}</b> {hover.check} {hover.variant}, {seconds(hover.wall_ms)} on {hover.host} ({hover.platform})</>
-        : <span className="legend"><i className="holds" /> holds <i className="refuted" /> refuted <i className="inconclusive" /> inconclusive. A refuted control is a success: the check saw the fault.</span>}</p>
+        : <span className="legend"><i className="holds" /> holds <i className="refuted" /> refuted <i className="inconclusive" /> inconclusive. A control succeeds when it gives its expected answer.</span>}</p>
     </>
   );
 }
@@ -385,7 +373,7 @@ export function Graveyard({ index }: { index: Index }) {
         <div key={claim.ref} className="finding">
           <h3><Mark verdict={claim.verdict} /> <a href={`#/c/${claim.ref}`}>{claim.title}</a> <span className="faint">{claim.ref}</span></h3>
           <p><Prose text={claim.statement} /></p>
-          <p className="faint">{claim.dead || `Refuted: ${strongest(claim)}`}</p>
+          <p className="faint">{claim.dead || scopesOf(claim).join(" · ")}</p>
         </div>
       ))}
     </article>

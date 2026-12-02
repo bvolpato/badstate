@@ -14,6 +14,7 @@ from typing import Any
 
 from . import toolchains
 from .blobs import BlobStore
+from .canon import canonical
 from .controller import Controller
 from .engines import ENGINES, Context
 from .hosts import Host
@@ -23,6 +24,7 @@ from .queue import Queue
 from .records import Claim, Trace
 from .runner import when_free
 from .status import CellStatus, CheckStatus, claim_status
+from .tlavalue import parse_or_text
 
 # A larger graph takes long to write and is not a picture.
 MAX_STATES = 200_000
@@ -45,15 +47,21 @@ def chart_path(system: SystemDir, claim_id: str, check_id: str, variant: str) ->
 
 
 def read_chart(system: SystemDir, claim_id: str, check_id: str, cell: CellStatus) -> dict | None:
-    """The chart of a run, if it shows the current files."""
+    """Reuse the graph only for the same job and variables. Mark the current trace."""
     path = chart_path(system, claim_id, check_id, cell.cell.variant)
-    if not path.is_file():
+    chart = cell.cell.check.chart
+    if not chart:
         return None
     try:
         data = json.loads(path.read_text())
-    except ValueError:
+    except (OSError, ValueError):
         return None
-    return data if data.get("job") == cell.job_id and data.get("nodes") else None
+    if data.get("job") != cell.job_id or data.get("by") != chart.by or not data.get("nodes"):
+        return None
+    data["title"] = chart.title
+    best = cell.best
+    walk(data, chart.by, best.outcome.trace if best and best.outcome.verdict == "refuted" else None)
+    return data
 
 
 def settled(
@@ -113,13 +121,21 @@ def wanted(
 
 def walk(graph: dict[str, Any], by: list[str], trace: Trace | None) -> None:
     """Mark the nodes and the edges that the counterexample uses."""
+    # Older chart files include the highlights of an earlier run.
+    for item in [*graph["nodes"], *graph["edges"]]:
+        item.pop("steps", None)
+        item.pop("bad", None)
     if trace is None:
         return
-    places = {tuple(show(node["values"][name]) for name in by): node for node in graph["nodes"]}
+    places = {}
+    for node in graph["nodes"]:
+        key = canonical([parse_or_text(node["values"][name]) for name in by])
+        # Sets and sequences can look identical in the trace. Skip ambiguous matches.
+        places[key] = None if key in places else node
     edges = {(edge["from"], edge["to"]): edge for edge in graph["edges"]}
     before = None
     for step in trace.steps:
-        node = places.get(tuple(show(plain(step.state.get(name))) for name in by))
+        node = places.get(canonical([step.state.get(name) for name in by]))
         if node is None:
             before = None
             continue
@@ -130,26 +146,6 @@ def walk(graph: dict[str, Any], by: list[str], trace: Trace | None) -> None:
         before = node
     if before is not None and trace.violated:
         before["bad"] = True
-
-
-def plain(value: Any) -> str:
-    """A value of a trace in the form that TLC prints."""
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, dict):
-        rows = ", ".join(f"{key} |-> {plain(item)}" for key, item in value.items())
-        return f"[{rows}]"
-    if isinstance(value, list):
-        return f"<<{', '.join(plain(item) for item in value)}>>"
-    return str(value)
-
-
-def show(text: str) -> str:
-    """Compare values without spaces and quotes. Sets and sequences look alike in a trace."""
-    for old, new in ((" ", ""), ('"', ""), ("{", "<<"), ("}", ">>")):
-        text = text.replace(old, new)
-    # TLC prints a function over numbers or names in more than one form.
-    return text.replace(":>", "|->").replace("(", "[").replace(")", "]").replace("@@", ",")
 
 
 def build(
@@ -185,8 +181,6 @@ def build(
             log(f"{where}: {len(graph['nodes'])} nodes are too many, choose other variables")
             # Remember it, so that the next call does not try again.
             graph = {**graph, "nodes": [], "edges": []}
-        best = item.cell.conclusive[-1].outcome
-        walk(graph, chart.by, best.trace if best.verdict == "refuted" else None)
         path = chart_path(item.system, item.claim.id, item.check.check.id, item.cell.cell.variant)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {"job": item.cell.job_id, "by": chart.by, "title": chart.title, **graph}

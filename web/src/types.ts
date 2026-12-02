@@ -9,12 +9,17 @@ export interface Evidence {
   confirmations: number; controls: string; review: string; cases?: number;
 }
 export type Severity = "" | "critical" | "high" | "medium" | "low";
+export interface Assessment {
+  kind: "bug" | "conditional" | "expected" | "unresolved" | "supported";
+  reason: string; stale: boolean;
+}
 /** The steps of a counterexample as numbers of lanes, for a small picture. */
 export interface Shape { lanes: number; steps: number[]; bad: boolean }
 export interface ClaimSummary {
   ref: string; id: string; title: string; statement: string; kind: string; origin: string;
   depends_on: string[]; verdict: Verdict; finding: boolean; surprise: boolean; dead: string;
   evidence: Evidence[]; headline?: string; severity?: Severity; impact?: string; shape?: Shape | null;
+  assessment?: Assessment | null; gaps?: string[];
 }
 export interface Anchor { file: string; lines: string }
 export interface Source { type: string; repo: string; commit: string; path: string }
@@ -34,7 +39,7 @@ export interface Lab {
 }
 export interface System {
   slug: string; title: string; kind: string; summary: string; question?: string; source: Source; atlas: Atlas;
-  claims: ClaimSummary[]; labs: Lab[];
+  claims: ClaimSummary[]; labs: Lab[]; parked?: number;
 }
 export interface RunAttempt {
   id: string; job: string; ref: string; check: string; variant: string; engine: string; host: string; platform: string;
@@ -50,7 +55,7 @@ export interface Win {
   disclosure: { status: string; affects: string; note: string };
   novelty: { status: string; note: string; sources: string[] };
   gates: { name: string; passed: boolean; detail: string }[]; verdicts: Record<string, Verdict>;
-  page?: string;
+  page?: string; scope_note?: string;
 }
 export interface Index {
   version: string; generated: number; live: boolean; systems: System[];
@@ -80,6 +85,7 @@ export interface ChartData {
 export interface Edit { file: string; find: string; replace: string }
 export interface Changes {
   constants?: { name: string; before: unknown; after: unknown }[]; patch?: Edit[]; undone?: Edit[]; commit?: string;
+  settings?: string[];
 }
 export interface Excerpt { file: string; lines: string; first: number; marks: [number, number]; text: string }
 export interface Outcome {
@@ -87,6 +93,8 @@ export interface Outcome {
   trace?: Trace; counterexample?: Record<string, unknown>; exhibits?: Exhibit[]; obligation?: ObligationResult; detail: string;
 }
 export interface Cell {
+  disagreements?: {host: string; checker: string; verdict: Verdict; summary: string}[];
+  required_violation?: string; control_error?: string;
   variant: string; role: "main" | "control" | "obligation"; title: string; expect: Verdict;
   point: Record<string, string>; verdict: Verdict; hosts: string[]; stale: number; refusal: string;
   job_id: string; outcome: Outcome | null; changes?: Changes; chart?: ChartData | null;

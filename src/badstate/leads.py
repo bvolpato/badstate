@@ -77,8 +77,26 @@ KINDS: dict[str, tuple[float, re.Pattern]] = {
             r"\b(?:wrapping|saturating|checked|overflowing)_\w+|(?i:overflow|underflow|off.by.one)"
             r"|\bas [iu](?:8|16|32|64|size)\b|<<\s*\d|>>>?\s*\d",
         ),
+        (
+            "transformations",
+            1.5,
+            r"(?i)\b(?:encode|decode|serialize|deserialize|marshal|unmarshal|normalize|rewrite"
+            r"|simplify|aggregate|deduplicate)\w*\b",
+        ),
         ("unsafe", 1.5, r"\bunsafe\b|\bunchecked\w*|UnsafeCell|memcpy|reinterpret_cast"),
     )
+}
+
+QUESTIONS = {
+    "shared state": "Can two callers see a result that neither order of their calls permits?",
+    "durable state": "After a restart, which acknowledged changes must still be visible?",
+    "versions": "Can a late update overwrite the result of a newer one?",
+    "time and retries": "If an answer is late and a caller retries, how many operations take effect?",
+    "stated assumptions": "Which caller enforces this condition, including on an error path?",
+    "doubts": "Does a public operation still reach the case described here?",
+    "arithmetic": "At a supported limit, does the result agree with exact arithmetic?",
+    "transformations": "Does the result preserve the promised meaning of empty or repeated values?",
+    "unsafe": "Does this operation agree with a simpler implementation on the same inputs?",
 }
 
 SKIP_PARTS = {
@@ -106,6 +124,7 @@ class FileLead:
     lines: int
     why: dict[str, int]
     look: list[str]
+    question: str = ""
 
 
 @dataclass
@@ -147,9 +166,36 @@ def score_file(name: str, text: str) -> FileLead | None:
     # Many kinds in one file count more than many lines of one kind.
     total = sum(KINDS[kind][0] * min(math.log2(1 + count), 4) for kind, count in counts.items())
     size = 1 + max(0.0, math.log10(len(rows) / 300)) if rows else 1
-    shown = [line for lines in look.values() for line in lines]
+    # Keep a location for each kind before showing a second example.
+    shown = list(
+        dict.fromkeys(lines[i] for i in range(2) for lines in look.values() if i < len(lines))
+    )
+    shown = shown[: max(8, len(look))]
     shown.sort(key=lambda line: int(line.partition(":")[0]))
-    return FileLead(name, round(total / size, 1), len(rows), dict(counts.most_common()), shown[:8])
+    return FileLead(name, round(total / size, 1), len(rows), dict(counts.most_common()), shown)
+
+
+def shortlist(files: list[FileLead], limit: int) -> list[FileLead]:
+    """Start with the highest score. Then vary the questions and directories."""
+    directories: Counter[str] = Counter()
+    asked: Counter[str] = Counter()
+    remaining = {item.file: item for item in files}
+    found = []
+
+    def rank(item: FileLead) -> tuple:
+        count = directories[item.file.rpartition("/")[0]]
+        repeats = min(asked[kind] for kind in item.why)
+        return (repeats, count > 0, -item.score / (1 + count), item.file)
+
+    while remaining and len(found) < limit:
+        item = min(remaining.values(), key=rank)
+        del remaining[item.file]
+        directories[item.file.rpartition("/")[0]] += 1
+        kind = min(item.why, key=lambda key: (asked[key], -item.why[key], key))
+        asked[kind] += 1
+        item.question = QUESTIONS[kind]
+        found.append(item)
+    return found
 
 
 def scan(base: Path, limit: int = 20) -> Leads:
@@ -167,8 +213,7 @@ def scan(base: Path, limit: int = 20) -> Leads:
         lead = score_file(name, text)
         if lead:
             found.append(lead)
-    found.sort(key=lambda item: (-item.score, item.file))
-    return Leads(languages=dict(languages.most_common()), files=found[:limit])
+    return Leads(languages=dict(languages.most_common()), files=shortlist(found, limit))
 
 
 def old_fixes(git: list[str], commit: str, limit: int = 15) -> list[dict[str, str]]:

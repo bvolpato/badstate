@@ -16,7 +16,10 @@ import json
 import re
 from typing import Any
 
+from pydantic import BaseModel
+
 from .. import toolchains
+from ..ledger import LedgerError
 from ..protocol import JobSpec, Limits, Result, Step
 from ..records import Obligation, Outcome
 from .base import Cell, Context, Engine, unfinished
@@ -84,6 +87,14 @@ def name_literal(name: str) -> str:
     return f"{json.dumps(name)}.toName"
 
 
+class AuditRow(BaseModel, strict=True):
+    id: str
+    theorem: str
+    type: str
+    isTheorem: bool
+    axioms: list[str]
+
+
 class LeanEngine(Engine):
     name = "lean"
 
@@ -94,6 +105,8 @@ class LeanEngine(Engine):
             cells.append(
                 Cell(check, f"obligation:{item['id']}", role, check.config, {"item": item})
             )
+        if len({cell.variant for cell in cells}) != len(cells):
+            raise LedgerError(f"{check.id}: duplicate obligation IDs")
         return cells
 
     def refuse(self, context: Context, cell: Cell) -> str | None:
@@ -182,17 +195,11 @@ class LeanEngine(Engine):
         )
 
     def interpret(self, context: Context, cell: Cell, result: Result) -> Outcome:
-        early = unfinished(result)
+        early = unfinished(result, steps=None)
         if early:
             return early
         outputs = [context.read(result, f"step{i}.stdout") for i in range(len(result.steps))]
         errors = [context.read(result, f"step{i}.stderr") for i in range(len(result.steps))]
-        rows = {}
-        for text in outputs:
-            for line in text.splitlines():
-                if line.startswith("BADSTATE "):
-                    row = json.loads(line.removeprefix("BADSTATE "))
-                    rows[row["id"]] = row
         items = self._items(cell)
         expected_steps = (
             4
@@ -203,16 +210,37 @@ class LeanEngine(Engine):
         )
         finished = len(result.steps) == expected_steps
         finished = finished and all(step.exit == 0 for step in result.steps)
-        problems = []
+        rows, problems = {}, []
+        # The three steps after the audit replay, export, and independently check the proof.
+        audit = outputs[expected_steps - 4] if len(outputs) >= expected_steps - 3 else ""
+        if "... truncated by badstate ..." in audit:
+            problems.append("The audit output is incomplete.")
+        for line in audit.splitlines():
+            if line.startswith("BADSTATE "):
+                try:
+                    row = AuditRow.model_validate_json(line.removeprefix("BADSTATE "))
+                except ValueError:
+                    problems.append("The audit printed an invalid row.")
+                    continue
+                if row.id in rows:
+                    problems.append(f"{row.id}: duplicate audit")
+                rows[row.id] = row
+        if len(items) != len(rows) or set(rows) != {item["id"] for item in items}:
+            problems.append("The audit does not match the obligations.")
+        if cell.variant == "assembly" and all(item.get("control") for item in items):
+            problems.append("The assembly has no main theorem.")
         for item in items:
             row = rows.get(item["id"])
+            name = f"BadstateFinal.{item['id']}" if cell.variant == "assembly" else item["theorem"]
             if row is None:
                 problems.append(f"{item['id']}: no audit")
-            elif not row["isTheorem"] or not set(row["axioms"]) <= STANDARD_AXIOMS:
-                problems.append(f"{item['id']}: axioms {', '.join(row['axioms'])}")
+            elif not row.isTheorem or row.theorem != name or not row.type.strip():
+                problems.append(f"{item['id']}: unexpected theorem")
+            elif not set(row.axioms) <= STANDARD_AXIOMS:
+                problems.append(f"{item['id']}: axioms {', '.join(row.axioms)}")
         proved = finished and not problems
-        detail = "\n".join(part for part in [*problems, *outputs, *errors] if part.strip())
-        axioms = sorted({name for row in rows.values() for name in row["axioms"]})
+        detail = "\n".join(part for part in [*outputs, *errors, *problems] if part.strip())
+        axioms = sorted({name for row in rows.values() for name in row.axioms})
         stats: dict[str, Any] = {"axioms": axioms, "theorems": len(rows)}
         if cell.variant == "assembly":
             main = [item for item in items if not item.get("control")]
@@ -225,14 +253,14 @@ class LeanEngine(Engine):
                 stats=stats,
                 detail="" if proved else detail[-3000:],
             )
-        item, row = items[0], rows.get(items[0]["id"], {})
+        item, row = items[0], rows.get(items[0]["id"])
         obligation = Obligation(
             id=item["id"],
             statement=item["statement"],
             proved=proved,
             uses=item.get("uses", []),
-            type=row.get("type", ""),
-            axioms=row.get("axioms", []),
+            type=row.type if row else "",
+            axioms=row.axioms if row else [],
             kernel=proved,
             control=bool(item.get("control")),
             file=item["file"],

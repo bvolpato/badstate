@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { Verdict } from "./types";
+import type { Verdict, Win } from "./types";
 
 const LOOK: Record<string, { tone: string; icon: string; label: string }> = {
   holds: { tone: "good", icon: "✓", label: "holds" },
@@ -36,6 +36,13 @@ const ADDRESS = /(https?:\/\/[^\s<>"]*[^\s<>".,;:)])/;
 export function Prose({ text }: { text: string }) {
   return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code>
     : part.split(ADDRESS).map((piece, j) => (j % 2 ? <a key={j} href={piece} target="_blank" rel="noreferrer">{piece.replace(/^https?:\/\/(www\.|github\.com\/)?/, "")}</a> : piece))))}</>;
+}
+
+export function ScopeCorrection({ win }: { win: Win }) {
+  return win.scope_note ? <aside className="correction">
+    <b>Later correction to the published result · {win.id}</b>
+    <p><Prose text={win.scope_note} /></p>
+  </aside> : null;
 }
 
 const KEYWORDS: Record<string, RegExp> = {

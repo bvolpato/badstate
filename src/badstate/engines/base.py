@@ -9,7 +9,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ..blobs import BlobStore
-from ..ledger import SystemDir
+from ..canon import sha256
+from ..ledger import LedgerError, SystemDir
 from ..protocol import JobInput, JobSpec, Result
 from ..published import Published
 from ..records import Check, Outcome
@@ -37,13 +38,18 @@ class Context:
     blobs: BlobStore
     # A results repository keeps the jobs of its runs.
     published: Published | None = None
+    # Reconstruct a job from local data without fetching sources or storing new inputs.
+    offline: bool = False
 
     def input(self, name: str, path: str | None = None) -> JobInput:
         data = self.system.read(name)
-        return JobInput(path=path or name, sha256=self.blobs.put(data))
+        return JobInput(
+            path=path or name, sha256=sha256(data) if self.offline else self.blobs.put(data)
+        )
 
     def text_input(self, path: str, text: str) -> JobInput:
-        return JobInput(path=path, sha256=self.blobs.put(text.encode()))
+        data = text.encode()
+        return JobInput(path=path, sha256=sha256(data) if self.offline else self.blobs.put(data))
 
     def read(self, result: Result, path: str) -> str:
         output = result.output(path)
@@ -65,8 +71,16 @@ class Engine:
             )
         for control in check.controls:
             config = merge(check.config, control.set)
+            if control.violated and control.expect != "refuted":
+                raise LedgerError(
+                    f"{check.id}/{control.id}: only a negative control can name a violation"
+                )
             extra = {"expect": control.expect, "title": control.title}
+            if control.violated:
+                extra["violated"] = control.violated
             cells.append(Cell(check, f"control:{control.id}", "control", config, extra))
+        if len({item.variant for item in cells}) != len(cells):
+            raise LedgerError(f"{check.id}: duplicate case names")
         return cells
 
     def refuse(self, context: Context, cell: Cell) -> str | None:
@@ -109,7 +123,15 @@ def stem(path: str) -> str:
     return PurePosixPath(path).stem
 
 
-def unfinished(result: Result) -> Outcome | None:
+def unfinished(result: Result, steps: int | None = 1) -> Outcome | None:
     if result.outcome == "timeout":
         return Outcome(verdict="inconclusive", summary="The time limit ended the run.")
+    if not result.steps or any(
+        step.state != "exited" or step.exit is None for step in result.steps
+    ):
+        return Outcome(verdict="inconclusive", summary="The checker did not exit normally.")
+    if steps is not None and steps != len(result.steps):
+        return Outcome(verdict="inconclusive", summary="The checker did not finish every step.")
+    if any(item.truncated for item in result.outputs):
+        return Outcome(verdict="inconclusive", summary="The checker output is incomplete.")
     return None

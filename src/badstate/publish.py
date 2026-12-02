@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from . import __version__, rerun
+from . import __version__, rerun, snapshot
 from .canon import sha256
 from .ledger import Ledger, SystemDir
 from .privacy import scan
@@ -22,7 +22,7 @@ from .public import public_attempts
 from .public import slug as title_slug
 from .published import FORMAT, SHARED, Published, month_of
 from .status import ClaimStatus
-from .wins import Win, WinStatus, ordered
+from .wins import Win, WinStatus, all_wins, claim_files, closure, ordered
 
 LOGO = """<p>
   <picture>
@@ -37,53 +37,6 @@ LATEST = 20
 
 class Refused(RuntimeError):
     """The publisher will not write these files."""
-
-
-def closure(
-    statuses: list[WinStatus], found: dict[str, dict[str, ClaimStatus]]
-) -> dict[str, set[str]]:
-    """The claims to copy: those of the wins, and those that they rest on."""
-    wanted: dict[str, set[str]] = {}
-    todo = [reference for item in statuses for reference in item.win.claims]
-    while todo:
-        slug, _, claim_id = todo.pop().partition("/")
-        if claim_id in wanted.setdefault(slug, set()):
-            continue
-        wanted[slug].add(claim_id)
-        claim = found[slug][claim_id].claim
-        todo += [f"{slug}/{other}" for other in claim.depends_on]
-        todo += [
-            f"{slug}/{check.validated_by.partition('/')[0]}"
-            for check in claim.checks
-            if check.validated_by
-        ]
-        todo += explained_claims(found[slug][claim_id])
-    return wanted
-
-
-def explained_claims(status: ClaimStatus) -> list[str]:
-    """Claims that an explanation names must exist next to it."""
-    explanation = status.system.explanations.get(status.claim.id)
-    names = []
-    for sentence in (
-        [*explanation.sentences, *explanation.next, *explanation.limits] if explanation else []
-    ):
-        for reference in sentence.refs:
-            kind, _, rest = reference.partition(":")
-            if kind == "claim":
-                names.append(rest if "/" in rest else f"{status.system.slug}/{rest}")
-    return names
-
-
-def claim_files(system: SystemDir, status: ClaimStatus) -> list[str]:
-    """The formal files that the checks of a claim use."""
-    names: list[str] = []
-    for check in status.checks:
-        names += system.covered_files(check.check)
-        names += [item["file"] for item in check.check.config.get("obligations", [])]
-        if check.check.config.get("tools") and system.file("tools.toml").exists():
-            names.append("tools.toml")
-    return sorted(set(names))
 
 
 def copy(source: Path, target: Path) -> Path:
@@ -120,16 +73,8 @@ def copy_atlas(system: SystemDir, wanted: set[str], base: Path) -> None:
 
 def copy_claim(status: ClaimStatus, base: Path) -> list[Path]:
     """One claim with the files that its checks name."""
-    system, claim_id, paths = status.system, status.claim.id, []
-    for name in claim_files(system, status):
-        paths.append(copy(system.file(name), base / name))
-    named = [(system.path / "claims", f"{claim_id}.yaml")]
-    named += [(system.path / "explain", f"{claim_id}.yaml")]
-    named += [(system.path / "reviews", f"{claim_id}-*.yaml")]
-    for folder, pattern in named:
-        for path in sorted(folder.glob(pattern)):
-            paths.append(copy(path, base / folder.name / path.name))
-    return paths
+    system = status.system
+    return [copy(system.file(name), base / name) for name in claim_files(system, status)]
 
 
 def copy_attempts(claims: list[ClaimStatus], win: Win, target: Path) -> list[Path]:
@@ -253,6 +198,18 @@ def front_page(published: Published, preview: bool) -> str:
         "",
         "By month: " + ", ".join(f"[{month}](results/{month}/README.md)" for month in months),
     ]
+    if published.scope_notes:
+        lines += [
+            "",
+            "## Later scope notes",
+            "",
+            "These [notes](scope.json) clarify the limits of the original results. "
+            "Each note names the result and its digest. The published evidence stays unchanged.",
+        ]
+        for row in rows:
+            if note := published.scope_notes.get(row["id"]):
+                link = f"[{row['title']}](results/{month_of(row)}/{row['id']}/README.md)"
+                lines += ["", f"### {link}", "", note]
     lines += [
         "",
         "## Check them yourself",
@@ -270,8 +227,8 @@ def front_page(published: Published, preview: bool) -> str:
         "With badstate, the repository is a ledger:",
         "",
         "```sh",
-        "badstate verify .                  # each file, each record, and each verdict",
-        "badstate check BS-001 --force      # run it again on your machine",
+        "badstate verify .                     # Check the published files and verdicts.",
+        "badstate check BS-001 --try --force   # Replay without recording new attempts.",
         "```",
         "",
         "## What is here",
@@ -347,7 +304,7 @@ def write_result(
         if owners != [name] and (target / path).is_file()
     }
     paths, claims, tools = [], [], set()
-    for slug, wanted in closure([item], found).items():
+    for slug, wanted in closure(item.win, found).items():
         base = target / "systems" / slug
         for claim_id in sorted(wanted):
             status = found[slug][claim_id]
@@ -426,9 +383,37 @@ def publish(
             raise Refused(f"{target} is not a Git checkout of the results repository")
         if commit and git(target, "status", "--porcelain"):
             raise Refused(f"{target} has changes that are not committed")
-    target.mkdir(parents=True, exist_ok=True)
-    present = {name: row["digest"] for name, row in Published(target).results.items()}
+    published = Published(target)
+    present = {name: row["digest"] for name, row in published.results.items()}
     chosen = [item for item in chosen if present.get(slug_of(item.win)) != item.digest]
+    if not preview:
+        if not chosen:
+            return [], scan(target, listed=False)
+        # A publication log is history. Check current permission for every new copy.
+        ledger = Ledger(ledger.root)
+        found = snapshot.statuses(ledger)
+        current = all_wins(ledger, found)
+        owned = published.owners()
+        for item in chosen:
+            latest = current.get(item.win.id)
+            if latest is None or latest.digest != item.digest:
+                raise Refused(f"{item.win.id} changed. Read the win again.")
+            failed = [gate.name for gate in latest.gates if not gate.passed]
+            if failed:
+                raise Refused(f"{item.win.id} cannot be copied. Check {', '.join(failed)}.")
+            name = slug_of(item.win)
+            if name in present:
+                raise Refused(f"{name} already names another result. Use a new title.")
+            present[name] = item.digest
+            for slug, names in closure(latest.win, found).items():
+                system = ledger.systems[slug]
+                for claim_id in names:
+                    for filename in claim_files(system, found[slug][claim_id]):
+                        path = f"systems/{slug}/{filename}"
+                        if path in owned and (target / path).read_bytes() != system.read(filename):
+                            raise Refused(f"{path} changed and another result rests on it.")
+        chosen = [current[item.win.id] for item in chosen]
+    target.mkdir(parents=True, exist_ok=True)
     for item in sorted(chosen, key=lambda item: (item.win.date, item.win.id)):
         write_result(ledger, item, found, target)
         write_frame(target)

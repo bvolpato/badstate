@@ -36,7 +36,7 @@ const count = (value: number) => value.toLocaleString("en-US");
 function Panel({ report, scene }: { report: Report | null; scene: number }) {
   let text: ReactNode = `${count(facts.states)} states and ${count(facts.steps)} steps of one job queue, as TLC found them`;
   if (report && scene > 0.6 && scene < 1.75) {
-    text = <><b>{count(report.tests)}</b> runs without a fault, in your browser. They saw <b>{count(report.seen)}</b> of {count(facts.states)} states. <b>0</b> failed.</>;
+    text = <><b>{count(report.tests)}</b> simulated runs without faults. They reached <b>{count(report.seen)}</b> of {count(facts.states)} states.</>;
   } else if (report && scene >= 1.75 && scene < 2.75) {
     text = <>The search visited <b>{count(report.visited)}</b> of {count(facts.states)} states.</>;
   } else if (scene >= 2.75) {
@@ -83,29 +83,29 @@ export function Story({ trace, claim, hero }: { trace: Trace; claim: string; her
       <div className="scenes">
         <section className="scene hero">{hero}</section>
         <section className="scene">
-          <h2>Your tests live here.</h2>
-          <p>This is the job queue that badstate runs on: one job and two machines. Each point is a state, and each line is a step. Distances follow the number of steps, and nobody chose the shape.</p>
+          <h2>Start with a run without faults.</h2>
+          <p>This is a small model of the badstate job queue. Each point is a state. Each line is a possible step.</p>
           <p>As long as nothing fails, every run stays in the bright part. That is {facts.free} of {count(facts.states)} states.</p>
         </section>
         <section className="scene">
-          <h2>badstate goes everywhere&nbsp;else.</h2>
-          <p>A controller can stop. A machine can fall silent, and come back with an old result. The model checker takes each such step from each state, until no new state appears.</p>
+          <h2>Now let a machine go silent.</h2>
+          <p>The controller can retry a job while its first result is still on the way. TLC explored every reachable state of this finite model.</p>
         </section>
         <section className="scene">
           <h2>{facts.bad} states break a&nbsp;rule.</h2>
-          <p>Our rule was simple: two results of one job come from two machines. It is false. The states that break it sit at the two far ends, where no run without a fault can go.</p>
+          <p>We assumed that separate results for a job came from different machines. In the red states, the same machine returned both results.</p>
         </section>
         <section className="scene run">
           <div>
-            <h2>The way there has twelve&nbsp;steps.</h2>
+            <h2>Follow the {steps.length}&nbsp;steps.</h2>
             <ol>{steps.map((step, i) => (
               <li key={step.index} className={i + 1 === done ? "now" : i + 1 < done ? "done" : ""}>{step.text}</li>
             ))}</ol>
           </div>
         </section>
         <section className="scene last">
-          <h2>You get the run, and not a&nbsp;warning.</h2>
-          <p>The code is safe for another reason: it counts machines, and not results. The claim stays in the ledger as refuted, for the next person who changes that line.</p>
+          <h2>Does the code get it wrong?</h2>
+          <p>The queue counts distinct hosts. A late result from the same host cannot supply another confirmation. The refuted assumption explains why that rule matters.</p>
           <p className="cta"><a className="button" href={claim}>Open this claim</a></p>
         </section>
       </div>

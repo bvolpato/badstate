@@ -1,18 +1,20 @@
 """What the pages show: charts of states, several ledgers, and one file without a server."""
 
 import json
+import os
 import subprocess
-import time
+from types import SimpleNamespace
 
 import pytest
+from starlette.testclient import TestClient
 
-from badstate import charts, hosts, onefile, snapshot
+from badstate import charts, hosts, onefile, server, snapshot
 from badstate.blobs import BlobStore
 from badstate.engines import ENGINES, Cell, Context
 from badstate.engines.harness import reported
 from badstate.ledger import LedgerError, SystemDir
 from badstate.paths import state_dir
-from badstate.records import Attempt, Check, Trace, TraceStep
+from badstate.records import Attempt, Chart, Check, Trace, TraceStep
 from badstate.shelf import Shelf, find_roots
 from badstate.worker.project import project
 
@@ -87,18 +89,56 @@ def test_the_counterexample_is_a_path_of_the_chart():
 def test_a_chart_of_another_job_is_not_shown(home):
     root = make(home / "ledger", "a")
     system = SystemDir(root / "systems" / "a")
-    cell = type("Status", (), {"job_id": "now", "cell": type("C", (), {"variant": "control:x"})})
+    chart = Chart(by=["pc"])
+    cell = SimpleNamespace(
+        job_id="now",
+        best=None,
+        cell=SimpleNamespace(variant="control:x", check=SimpleNamespace(chart=chart)),
+    )
     path = charts.chart_path(system, "X-001", "model", "control:x")
     path.parent.mkdir(parents=True)
     path.write_text('{"job": "before"}')
     assert charts.read_chart(system, "X-001", "model", cell) is None
-    path.write_text('{"job": "now", "by": ["pc"], "nodes": [{"id": "n0"}]}')
+    path.write_text('{"job": "now", "by": ["pc"], "nodes": [{"id": "n0"}], "edges": []}')
     assert charts.read_chart(system, "X-001", "model", cell)["nodes"]
+    chart.by = ["n"]
+    assert charts.read_chart(system, "X-001", "model", cell) is None
+    chart.by = ["pc"]
     # A graph with too many nodes is not shown, and not tried again with the same variables.
     path.write_text('{"job": "now", "by": ["pc"], "nodes": []}')
     assert charts.read_chart(system, "X-001", "model", cell) is None
     assert charts.settled(system, "X-001", "model", cell, ["pc"])
     assert not charts.settled(system, "X-001", "model", cell, ["n"])
+
+
+def test_a_saved_graph_follows_the_selected_witness(home):
+    system = SystemDir(home)
+    chart = Chart(by=["pc"], title="Current")
+    old = project(GRAPH.splitlines(), ["pc"])
+    old["nodes"][1].update(bad=True, steps=[2])
+    old["edges"][0]["steps"] = [2]
+    path = charts.chart_path(system, "X-001", "model", "main")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"job": "now", "by": ["pc"], "title": "Old", **old}))
+    trace = Trace(steps=[TraceStep(index=1, action="Init", state={"pc": "start"})], violated="R")
+    cell = SimpleNamespace(
+        job_id="now",
+        best=SimpleNamespace(outcome=SimpleNamespace(verdict="refuted", trace=trace)),
+        cell=SimpleNamespace(variant="main", check=SimpleNamespace(chart=chart)),
+    )
+    revised = charts.read_chart(system, "X-001", "model", cell)
+    assert revised["title"] == "Current"
+    start, mid = revised["nodes"]
+    assert start["steps"] == [1] and start["bad"]
+    assert "steps" not in mid and "bad" not in mid
+    assert all("steps" not in edge for edge in revised["edges"])
+
+
+def test_chart_values_keep_spaces_inside_strings():
+    nodes = [{"id": str(i), "values": {"x": value}} for i, value in enumerate(['"a b"', '"ab"'])]
+    trace = Trace(steps=[TraceStep(index=1, action="Init", state={"x": "a b"})], violated="R")
+    charts.walk({"nodes": nodes, "edges": []}, ["x"], trace)
+    assert nodes[0].get("bad") and not nodes[1].get("bad")
 
 
 def test_a_folder_of_ledgers_is_one_page(home):
@@ -118,13 +158,76 @@ def test_a_folder_of_ledgers_is_one_page(home):
         find_roots([home / "all" / "one" / "systems" / "a"])
 
 
-def test_a_ledger_that_is_broken_for_a_moment_keeps_its_last_page(home):
+def test_live_pages_refuse_unreadable_evidence_and_recover(home):
+    root = make(home / "one", "a")
+    other = make(home / "two", "b")
+    client = TestClient(server.build_app(root, other), base_url="http://127.0.0.1")
+    url = "/data/claims/a/X-001.json"
+    assert client.get(url).status_code == 200
+    path = root / "systems" / "a" / "claims" / "X-001.yaml"
+    original = path.read_text()
+    path.write_text("id: [")
+    for requested in (url, "/data/index.json"):
+        response = client.get(requested)
+        assert response.status_code == 503
+        assert "X-001.yaml" in response.json()["error"]
+    with pytest.raises(RuntimeError, match=r"X-001\.yaml"):
+        server.report([root, other])
+    path.write_text(original)
+    assert client.get(url).status_code == 200
+
+
+def test_live_pages_notice_an_edit_older_than_the_newest_file(home):
+    root = make(home / "one", "a")
+    path = root / "systems" / "a" / "claims" / "X-001.yaml"
+    os.utime(path, (1, 1))
+    shelf = Shelf([root])
+    assert shelf.find("a", "X-001")[1].claim.statement == "It holds."
+    path.write_text(path.read_text().replace("It holds.", "It fails."))
+    os.utime(path, (2, 2))
+    assert shelf.find("a", "X-001")[1].claim.statement == "It fails."
+
+
+def test_live_pages_notice_new_publication_metadata(home):
     root = make(home / "one", "a")
     shelf = Shelf([root])
+    assert not shelf.index(live=True)["wins"]
+    (root / "index.jsonl").touch()
+    path = root / "results" / "2030-01" / "result" / "result.json"
+    path.parent.mkdir(parents=True)
+    row = {"id": "result", "date": "2030-01-01", "claims": ["a/X-001"]}
+    for title in ("first", "updated"):
+        path.write_text(json.dumps({**row, "title": title}))
+        assert shelf.index(live=True)["wins"][0]["title"] == title
+
+
+def test_report_refuses_a_change_between_the_index_and_the_detail(home, monkeypatch):
+    root = make(home / "one", "a")
+
+    def edit(*args, **kwargs):
+        make(root, "b")
+        return {}
+
+    monkeypatch.setattr(snapshot, "claim_detail", edit)
+    with pytest.raises(RuntimeError, match="changed while building"):
+        server.report([root])
+
+
+def test_each_requested_folder_must_have_a_ledger(home):
+    root = make(home / "one", "a")
+    with pytest.raises(RuntimeError, match="no ledger"):
+        find_roots([root, home / "missing"])
+
+
+def test_a_new_ledger_cannot_shadow_an_existing_system(home):
+    make(home / "all" / "one", "a")
+    shelf = Shelf([home / "all"])
     assert shelf.find("a", "X-001")
-    time.sleep(0.01)
-    (root / "systems" / "a" / "claims" / "X-001.yaml").write_text("id: [")
-    assert shelf.find("a", "X-001")
+    make(home / "all" / "two", "a")
+    with pytest.raises(RuntimeError, match="duplicate system"):
+        shelf.find("a", "X-001")
+    with pytest.raises(RuntimeError, match="duplicate system"):
+        server.report([home / "all"])
 
 
 def test_one_file_has_the_data_and_cannot_be_ended_by_it(home, monkeypatch):
@@ -207,7 +310,7 @@ def test_modules_are_fetched_before_the_run_and_only_then(home):
 
 def test_exhibits_that_badstate_cannot_read_give_no_verdict():
     good = {"kind": "table", "title": "Rows", "columns": ["a"], "rows": [[None]], "wrong": [[0, 0]]}
-    row = {"verdict": "holds", "strength": "sampled", "summary": "s"}
+    row = {"verdict": "holds", "strength": "sampled", "summary": "s", "cases": 1}
     assert reported({**row, "exhibits": [good]}).exhibits[0].rows == [[None]]
     with pytest.raises(ValueError):
         reported({**row, "exhibits": [{**good, "colour": "red"}]})
@@ -222,6 +325,7 @@ def test_a_state_chart_survives_its_attempt_file(home):
             "verdict": "holds",
             "strength": "sampled",
             "summary": "s",
+            "cases": 1,
             "exhibits": [
                 {
                     "kind": "states",

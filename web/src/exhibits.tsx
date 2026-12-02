@@ -3,7 +3,7 @@ import { Code } from "./parts";
 import { StateChart, chartOfExhibit } from "./statechart";
 import type { Edit, Excerpt, Exhibit, Source } from "./types";
 
-const SIDE = { expected: "✓ What should happen", actual: "✕ What happens", "": "" } as const;
+const SIDE = { expected: "Expected in this check", actual: "Observed in this run", "": "" } as const;
 
 /** Tables, code, and charts of one run. An expected exhibit stands next to the actual one. */
 export function Exhibits({ items, holds }: { items: Exhibit[]; holds?: boolean }) {
@@ -16,7 +16,7 @@ export function Exhibits({ items, holds }: { items: Exhibit[]; holds?: boolean }
     <div key={i} className={row.length > 1 ? "pair" : ""}>
       {[...row].sort((a, b) => (a.side === "expected" ? -1 : 1) - (b.side === "expected" ? -1 : 1)).map((item, j) => (
         <figure key={j} className={`exhibit ${item.side}`}>
-          <figcaption>{item.side && <b>{holds && item.side === "actual" ? "✓ What happens" : SIDE[item.side]}</b>} {item.title}</figcaption>
+          <figcaption>{item.side && <b>{holds && item.side === "actual" ? "✓ " : ""}{SIDE[item.side]}</b>} {item.title}</figcaption>
           <One item={item} />
           {item.note && <p className="faint">{item.note}</p>}
         </figure>
@@ -40,7 +40,7 @@ function One({ item }: { item: Exhibit }) {
             <td key={j} className={wrong.has(`${i}.${j}`) ? "wrong" : ""}>{value === null ? <span className="null">NULL</span> : show(value)}{wrong.has(`${i}.${j}`) && <span className="mark critical"> ✕</span>}</td>
           ))}</tr>
         ))}{item.rows.length === 0 && <tr><td className="faint" colSpan={Math.max(1, item.columns.length)}>no rows</td></tr>}</tbody>
-      </table></div>
+      </table>{item.rows.length > 60 && <p>Showing the first 60 of {item.rows.length} rows.</p>}</div>
     );
   }
   if (item.kind === "code" && item.marks.length) return <Lines text={item.text} first={1} marks={new Set(item.marks)} />;

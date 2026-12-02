@@ -1,20 +1,11 @@
 import { useCallback, useState } from "react";
 import { seconds, show, sourceLink, steer, useClaim, when } from "./data";
+import { scopeOf, subjectOf } from "./evidence";
 import { Graph } from "./graph";
 import { Badge, Files, Mark, Prose, look } from "./parts";
+import { AssessmentNote, Draft } from "./report";
 import { TracePlayer } from "./trace";
 import type { Cell, Check, ClaimDetail, Note, Sentence } from "./types";
-
-const STRENGTH: Record<string, string> = {
-  sampled: "sampled: some inputs or schedules",
-  bounded: "bounded: every case in the bounds",
-  proved: "proved: every case",
-};
-const SUBJECT: Record<string, string> = {
-  model: "about a model",
-  "validated-model": "about a model that real logs validate",
-  code: "about the code",
-};
 
 export function ClaimPage({ reference, notes, live, refresh, reload }: {
   reference: string; notes: Note[]; live: boolean; refresh: () => void; reload: number;
@@ -37,7 +28,7 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
     }
   }, [reference]);
 
-  if (error) return <p className="empty">This claim does not exist.</p>;
+  if (error) return <p className="empty" role="alert">This claim could not load. {error}</p>;
   if (!claim) return <p className="empty">Loading…</p>;
   return (
     <article>
@@ -45,10 +36,11 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
       <h1>{claim.title}</h1>
       <p className="meta">
         <Badge verdict={claim.verdict} />
-        {claim.finding && <Badge verdict="refuted" label="finding: reproduced on code" />}
-        <span>{claim.id}</span><span>{claim.kind}</span><span>origin: {claim.origin}</span><a href={`#/r/${claim.ref}`}>the story</a>
+        <Draft claim={claim} />
+        <span>{claim.id}</span><span>{claim.kind}</span><span>Origin · {claim.origin}</span><a href={`#/r/${claim.ref}`}>Explore the evidence</a>
       </p>
       <blockquote><Prose text={claim.statement} /></blockquote>
+      <AssessmentNote claim={claim} />
       <p className="why"><Prose text={claim.why} /></p>
       {claim.anchors.length > 0 && (
         <p className="anchors">In the code: {claim.anchors.map((anchor, i) => {
@@ -64,7 +56,7 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
       )}
       <Explained claim={claim} jump={jump} />
       {claim.checks.map((check) => (
-        <CheckSection key={check.id} check={check} claim={claim} chosen={cells[check.id]}
+        <CheckSection key={check.id} check={check} chosen={cells[check.id]}
           onChoose={(variant) => setCells((all) => ({ ...all, [check.id]: variant }))}
           steps={steps} onStep={(key, step) => setSteps((all) => ({ ...all, [key]: step }))} />
       ))}
@@ -108,14 +100,14 @@ function Explained({ claim, jump }: { claim: ClaimDetail; jump: (ref: string) =>
   );
 }
 
-function CheckSection({ check, claim, chosen, onChoose, steps, onStep }: {
-  check: Check; claim: ClaimDetail; chosen?: string; onChoose: (variant: string) => void;
+function CheckSection({ check, chosen, onChoose, steps, onStep }: {
+  check: Check; chosen?: string; onChoose: (variant: string) => void;
   steps: Record<string, number>; onStep: (key: string, step: number) => void;
 }) {
   const [file, setFile] = useState("");
   const isLean = check.engine === "lean";
-  const withTrace = check.cells.filter((cell) => cell.outcome?.trace);
-  const first = check.cells.find((cell) => cell.role === "main" && cell.outcome?.trace) ?? withTrace[0];
+  const mains = check.cells.filter((cell) => cell.role === "main");
+  const first = mains.find((cell) => cell.verdict === "refuted") ?? mains[0];
   const cell = check.cells.find((item) => item.variant === chosen) ?? first ?? check.cells[0];
   const trace = cell?.outcome?.trace;
   const key = `${check.id}/${cell?.variant}`;
@@ -126,9 +118,8 @@ function CheckSection({ check, claim, chosen, onChoose, steps, onStep }: {
       <h2><span className="engine">{check.engine}</span> {check.title}</h2>
       <p className="meta">
         <Badge verdict={check.verdict} />
-        <span>{check.strength ? STRENGTH[check.strength] : "no result yet"}</span>
-        <span>{SUBJECT[check.subject]}</span>
-        <span>{check.confirmations} host{check.confirmations === 1 ? "" : "s"} agree</span>
+        <span>{subjectOf(check)} · {scopeOf(check)}</span>
+        <span>{check.confirmations} host{check.confirmations === 1 ? "" : "s"}</span>
         <span>controls: {check.controls}</span>
         {!check.expected && ["holds", "refuted"].includes(check.verdict) && <Badge verdict="vacuous" label={`expected ${check.expect}`} />}
       </p>
@@ -139,13 +130,11 @@ function CheckSection({ check, claim, chosen, onChoose, steps, onStep }: {
       <ReviewLine check={check} />
       {isLean && <ProofTree check={check} onFile={setFile} file={file} />}
       {!isLean && !many && <CellTable cells={check.cells} chosen={cell?.variant} onChoose={onChoose} />}
-      {many && (
-        <p>{check.cells.length} runs: {count(check.cells, "holds")} hold and {count(check.cells, "refuted")} are refuted.{" "}
-          <a href={`#/lab/${claim.system.slug}/0`}>See all points in the lab.</a></p>
-      )}
+      {many && <details><summary>Select a run ({check.cells.length} variants)</summary>
+        <CellTable cells={check.cells} chosen={cell?.variant} onChoose={onChoose} /></details>}
       {trace && (
         <>
-          <h3>{cell.role === "control" ? `Control: ${cell.title}` : "Counterexample"}</h3>
+          <h3>{cell.role === "control" ? `Control · ${cell.title || cell.variant}` : `Recorded trace · ${cell.variant}`}</h3>
           {many && <p className="faint">This trace: {cell.variant}</p>}
           <TracePlayer trace={trace} step={Math.min(steps[key] ?? 1, trace.steps.length)} onStep={move} />
         </>
@@ -169,8 +158,6 @@ function CheckSection({ check, claim, chosen, onChoose, steps, onStep }: {
   );
 }
 
-const count = (cells: Cell[], verdict: string) => cells.filter((cell) => cell.verdict === verdict).length;
-
 function ReviewLine({ check }: { check: Check }) {
   if (!check.review) return <p className="review none">No independent reader has compared the formal statement with the sentence above.</p>;
   if (check.review_stale) return <p className="review stale">The statement changed after its review by {check.review.reader}.</p>;
@@ -185,7 +172,7 @@ function CellTable({ cells, chosen, onChoose }: { cells: Cell[]; chosen?: string
       <thead><tr><th>run</th><th>result</th><th>what happened</th><th>hosts</th></tr></thead>
       <tbody>{cells.map((cell) => (
         <tr key={cell.variant} className={cell.variant === chosen ? "on" : ""} onClick={() => onChoose(cell.variant)}>
-          <td>{cell.role === "control" ? <>control: {cell.title}</> : cell.variant}</td>
+          <td><button aria-pressed={cell.variant === chosen}>{cell.role === "control" ? <>Control · {cell.title || cell.variant}</> : cell.variant}</button></td>
           <td><Mark verdict={cell.verdict} /> {look(cell.verdict).label}</td>
           <td>{cell.refusal || cell.outcome?.summary || "not run"}</td>
           <td>{cell.hosts.join(", ")}</td>
@@ -199,7 +186,7 @@ function ProofTree({ check, file, onFile }: { check: Check; file: string; onFile
   const result = (id: string) => check.cells.find((cell) => cell.variant === `obligation:${id}`);
   const main = check.obligations.filter((item) => !item.control);
   const controls = check.obligations.filter((item) => item.control);
-  const tone = (id: string) => (result(id)?.outcome?.obligation?.proved ? "good" : "warning");
+  const tone = (id: string) => (result(id)?.verdict === "holds" && result(id)?.outcome?.obligation?.proved ? "good" : "warning");
   const assembly = check.cells.find((cell) => cell.variant === "assembly");
   const axioms = (assembly?.outcome?.stats.axioms as string[] | undefined) ?? [];
   const open = check.files.find((item) => item.path === file);
@@ -219,9 +206,9 @@ function ProofTree({ check, file, onFile }: { check: Check; file: string; onFile
       {controls.length > 0 && (
         <p className="bounds"><b>Controls.</b> {controls.map((item) => (
           <button key={item.id} className="ref" onClick={() => onFile(item.file)}>
-            <Mark verdict={result(item.id)?.outcome?.obligation?.proved ? "holds" : "not-run"} /> {item.id}
+            <Mark verdict={result(item.id)?.verdict ?? "not-run"} /> {item.id}
           </button>
-        ))} <span className="faint">Each one proves that a wrong program or a missing condition breaks the statement.</span></p>
+        ))} <span className="faint">Each control should refute a deliberately false statement.</span></p>
       )}
       {open && <Files files={check.files} open={file} onOpen={onFile} />}
     </>

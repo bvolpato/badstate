@@ -14,7 +14,13 @@ The script has Python 3.13 and only its standard library. It runs in an empty di
 BADSTATE {"verdict": "holds", "strength": "sampled", "summary": "No fault in 2000 runs.", "cases": 2000}
 ```
 
-`verdict` is `holds`, `refuted`, or `inconclusive`. `strength` is `sampled` for random runs, and `bounded` only if every case within the bounds ran. A refuted run adds `counterexample` (a mapping), and can add `steps`: each has `action`, `actor`, `text`, and `state`.
+Use `sampled` for random runs. Use `bounded` only for a search that covers every case within the stated bounds or stops at a counterexample. A harness cannot report `proved`.
+
+- For `holds`, report the positive number of cases you actually checked in `cases` or `executions`. Do not count skipped inputs.
+- For `refuted`, include a nonempty `counterexample` mapping or a trace in `steps`. Record the failing input and the expected and observed results. A step has an `action` and can include `actor`, `text`, and `state`.
+- For `inconclusive`, explain what prevented the check in `summary`.
+
+If your script runs a test program, wait for it to exit. Forward its report only if it exits successfully and prints exactly one result. A crash after printing the result invalidates the run. If the property concerns a crash, your harness must check the expected failure itself and report what happened.
 
 Add `exhibits` to show a person what happened. They are the pictures on the page of the problem:
 
@@ -70,7 +76,7 @@ if build.returncode != 0:
     }
 else:
     done = subprocess.run(
-        [str(work.resolve() / "main"), options.rounds], capture_output=True, text=True
+        [str(work.resolve() / "main"), options.rounds], capture_output=True, text=True, check=True
     )
     lost = json.loads(done.stdout)["lost"]
     report = {
@@ -168,8 +174,8 @@ done = subprocess.run(
     capture_output=True,
     text=True,
 )
-rows = [line[line.index("BADSTATE ") :] for line in done.stdout.splitlines() if "BADSTATE " in line]
-if len(rows) == 1:
+rows = [line for line in done.stdout.splitlines() if line.startswith("BADSTATE ")]
+if done.returncode == 0 and len(rows) == 1:
     print(rows[0])
 else:
     text = (done.stdout + done.stderr)[-1500:]
@@ -220,7 +226,7 @@ if build.returncode == 0:
     )
 rows = (
     [line for line in done.stdout.splitlines() if line.startswith("BADSTATE ")]
-    if build.returncode == 0
+    if build.returncode == 0 and done.returncode == 0
     else []
 )
 if len(rows) == 1:

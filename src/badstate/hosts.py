@@ -79,6 +79,17 @@ def load_hosts(path: Path | None = None) -> dict[str, Host]:
     return {alias: host for alias, host in hosts.items() if host.enabled}
 
 
+def run_hosts(hosts: dict[str, Host] | None, *, local_only: bool) -> dict[str, Host]:
+    """Apply the source policy to implicit selections. Never widen an explicit selection."""
+    if hosts is None:
+        hosts = load_hosts()
+        if local_only:
+            hosts = {alias: host for alias, host in hosts.items() if host.transport == "local"}
+    if not hosts:
+        raise RuntimeError("No eligible worker. Enable a local worker or select hosts explicitly.")
+    return hosts
+
+
 # A host that did not answer is left out for this time, so that it does not delay each run.
 DOWN_S = 1200
 

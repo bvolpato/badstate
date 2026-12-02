@@ -61,7 +61,7 @@ function Proof() {
       <Graph down selected={open} onSelect={setOpen}
         nodes={data.proof.obligations.map((item) => ({ id: item.id, title: item.id, tone: "good", icon: "✓", note: `on ${item.hosts.join(", ")}` }))}
         edges={data.proof.obligations.flatMap((item) => item.uses.map((use) => ({ from: use, to: item.id })))} />
-      <div className="sheet"><p className="file">{chosen.id}.lean</p><Code path="proof.lean" text={chosen.file} /></div>
+      <div className="sheet"><p className="file">{chosen.id}</p><Code path="proof.lean" text={chosen.file} /></div>
       <p className="note">Select a box to read its proof. <a href={claimLink(data.proof.ref)}>Open the claim.</a></p>
     </div>
   );
@@ -73,35 +73,35 @@ const jobs = new Set(data.run.attempts.map((item) => item.job)).size;
 const lab = labFacts(data.lab);
 
 const ENGINES = [
-  ["TLA+", "every schedule within bounds"],
-  ["Lean", "every case, checked by two kernels"],
-  ["Z3", "every machine integer of one width"],
-  ["Rust and Loom", "the real code, under every schedule"],
-  ["Python", "whole programs, with a replay"],
-  ["Logs", "does the real program follow the model?"],
+  ["TLA+", "reachable states of a finite model"],
+  ["Lean", "theorems about explicit definitions"],
+  ["Z3", "a witness or a check that none exists"],
+  ["Rust and Loom", "thread schedules under modeled memory rules"],
+  ["Python", "the cases a test program exercises"],
+  ["Logs", "recorded events compared with model rules"],
 ];
 
 const TRUST: [string, string][] = [
-  ["Only a checker decides.", "An agent writes sentences, models, and proofs. A worker reports files and exit codes. Neither can write a verdict."],
-  ["Every check must fail on purpose.", `There are ${data.totals.controls} controls with known answers. If a broken variant passes, the check proves nothing.`],
-  ["Two machines must agree.", "Each job has a digest over its inputs and tools. Two machines that disagree are a fault in badstate, and not a result."],
+  ["Inspect the check.", "An engine interprets the output. A test program can check the wrong condition even if it runs successfully."],
+  ["Compare known answers.", `These results include ${data.totals.controls} controls outside the search tables. A broken variant should fail. A repair should pass the same test.`],
+  ["Repeat the same job.", "Each job has a digest over its inputs and tools. Publication requires agreement across hosts. They can still share a checker error."],
   ["Someone else reads it.", "A checker cannot tell whether a formula means what its sentence says. A reader who did not write it compares them."],
-  ["A model is not the code.", "Each verdict says what it is about. Only a failure on real code is a finding."],
-  ["Proofs face three judges.", "An audit of types and axioms, the Lean kernel, and a second kernel in another language."],
+  ["Check the contract.", "Replay the failure on pinned code. Before calling it a bug, check that the input is allowed and the behavior breaks a promise."],
+  ["Inspect the theorem.", "For Lean proofs, badstate checks the types and axioms and uses the Lean kernel and an independent kernel."],
 ];
 
 const LIMITS = [
   "It does not prove that your program is correct. It checks the claims that you and your agents write.",
-  "Bounded means bounded. Two slots and three items are not all sizes. Each claim shows its bounds.",
+  "A sample can miss inputs. A finite search covers only the stated bounds. A theorem depends on its definitions and assumptions.",
   "A model can leave something out. That is why a finding needs a replay on real code.",
   "Agents wrote the models and proofs here, and the reader was an agent too. Controls and logs catch mistakes, and cannot catch all of them.",
-  "All machines so far are arm64.",
+  "A repeat run on similar hardware can miss failures on other architectures.",
 ];
 
 const START = `git clone ${data.links.repository} && cd badstate
 uv sync
 uv run badstate check BS-003       # Z3, on your machine
-uv run badstate check BS-001       # Lean, with two kernels
+uv run badstate check BS-001       # Lean proof
 pnpm -C web install && pnpm -C web build
 uv run badstate serve              # claims, traces, and proofs`;
 
@@ -115,39 +115,40 @@ export function Landing() {
       <main id="top">
         <Story trace={data.trace.trace} claim={claimLink(data.trace.ref)} hero={<>
           <h1>Find the state your tests <em>never reach.</em></h1>
-          <p>badstate turns the rules that your code relies on into claims that can be false. Then it searches every state for the run that breaks one.</p>
+          <p>Point badstate at a repository. With your coding agent, turn a rule into a claim. Test it on pinned code, explore a finite model, or check a proof.</p>
           <p className="cta"><a className="button" href={data.links.repository}>Get badstate</a><a className="button plain" href="results/index.html">See the results</a></p>
         </>} />
 
-        <Band tone="paper" id="how" title="From a sentence to a verdict" lead={<p>Your coding agent maps a repository, and writes each rule that it relies on as one sentence that can be false. A checker tries to refute it. Each result stays in Git, next to the files that made it.</p>}>
+        <Band tone="paper" id="how" title="From a sentence to a verdict" lead={<p>Start with a rule the program is meant to follow. Choose a check that could expose a failure. The ledger keeps the statement, the check and its results together.</p>}>
           <Walk />
           <dl className="engines">{ENGINES.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
         </Band>
 
-        <Band tone="night" title={<>All {data.lab.points.length} answers, and not an&nbsp;opinion</>} lead={<p>How weak can the memory orderings of a lock-free queue be? There are {data.lab.points.length} choices. A weak-memory model and the real Rust code checked each one, and they agree on {lab.agree === data.lab.points.length ? "every one" : `${lab.agree} of them`}. {Word(lab.safe.length)} are safe.</p>}>
+        <Band tone="night" title="Which memory orderings prevent a race?" lead={<p>Each point is a choice for the queue below. TLC checks a model. Loom runs the Rust queue. {Word(lab.safe.length)} of {data.lab.points.length} choices pass both checks within the <a href={claimLink(`${data.lab.system}/${data.lab.checks[0].split("/")[0]}`)}>tested bounds</a>. Neither check covers load buffering.</p>}>
           <Cube lab={data.lab} code={data.code} claim={`results/index.html#/lab/${data.lab.system}/0`} />
         </Band>
 
-        <Band tone="paper" title={`${Word(data.proof.obligations.length)} parts, one proof`} lead={<p>A model checker covers some sizes. This Lean proof covers every size of the queue. Each box is a file of its own, so machines check the parts in any order.</p>}>
+        <Band tone="paper" title="What holds at every capacity?" lead={<p>For any positive capacity, Lean proves that the queue model preserves item order and never overwrites an occupied slot. It assumes visible writes and counters that never wrap. The arrows show which theorems depend on others.</p>}>
           <Proof />
         </Band>
 
-        <Band tone="night" id="fleet" title="One brain, many machines" lead={<p>One controller on your laptop leases jobs over SSH. A worker is one Python file that installs pinned tools and runs each job in a sandbox. Stop any part, and a new controller goes on from what the machines have.</p>}>
+        <Band tone="night" id="fleet" title="Repeat the same check across machines" lead={<p>The controller assigns jobs to local or remote workers. Each worker records how it ran the job. After an interruption, the controller can recover saved results if the workers are reachable and their files are intact.</p>}>
           <Fleet run={data.run} />
-          <p className="count"><b>{jobs}</b> jobs, <b>{data.run.attempts.length}</b> runs, <b>{word(data.run.hosts.length)}</b> machines, <b>{minutes.toFixed(1)}</b> minutes. The runs took {Math.round(work)} minutes in total.</p>
+          <p className="count"><b>{jobs}</b> jobs, <b>{data.run.attempts.length}</b> runs, <b>{word(data.run.hosts.length)}</b> machines, <b>{minutes.toFixed(1)}</b> minutes elapsed. Individual run times add up to {Math.round(work)} minutes.</p>
         </Band>
 
-        <Band tone="paper" id="trust" title="Why you can believe it" lead={<p>badstate does not trust the agent that writes a claim. It does not trust one machine, one kernel, or itself.</p>}>
+        <Band tone="paper" id="trust" title="How to judge the evidence" lead={<p>Ask what ran, what could have made the check fail, and what the result says about the program.</p>}>
           <div className="trust">{TRUST.map(([head, text]) => <div key={head}><h3>{head}</h3><p>{text}</p></div>)}</div>
           <div className="limits"><h3>What it does not do</h3><ul>{LIMITS.map((text) => <li key={text}>{text}</li>)}</ul></div>
         </Band>
 
-        <Band tone="paper" id="results" title="What it found" lead={<p>{data.totals.claims} claims about {word(data.totals.systems)} systems. {data.totals.holds} hold, and {data.totals.refuted} are refuted. {data.totals.attempts.toLocaleString("en-US")} checker runs on {word(data.totals.hosts)} machines support this. Each published result has scripts that check it again without badstate.</p>}>
+        <Band tone="paper" id="results" title="Published results" lead={<p>Of {data.totals.claims} claims across {word(data.totals.systems)} systems, {data.totals.holds} hold within their stated scope and {data.totals.refuted} are refuted. Of the refuted claims, {data.totals.findings} have counterexamples on code. Open a release for its evidence and replay instructions.</p>}>
           <div className="wins">{data.wins.map((win) => (
             <article key={win.id}>
               <h3>{win.page ? <a href={`${data.links.results}/tree/main/${win.page}`}>{win.title}</a> : win.title}</h3>
               <div>
                 <p>{win.headline}</p>
+                <p className="small"><b>Scope and limits</b> · {win.limits}</p>
                 <p className="small refs">{win.claims.map((ref) => <a key={ref} href={claimLink(ref)}><Mark verdict={win.verdicts[ref]} /> {ref.split("/")[1]}</a>)}</p>
               </div>
             </article>
@@ -158,7 +159,7 @@ export function Landing() {
           <div className="start">
             <Code path="run.sh" text={START} />
             <div>
-              <p>Then ask your coding agent to take a role. <code>badstate brief breaker BS-001</code> prints all that it needs.</p>
+              <p>The commands run the bundled examples. For your own project, use <code>uv run badstate start OWNER/REPO</code> or supply a folder. Open the private ledger with your coding agent and follow the <a href={`${data.links.repository}/blob/main/docs/DRIVE.md`}>guide</a>.</p>
               <p className="cta"><a className="button" href={data.links.repository}>badstate on GitHub</a><a className="button plain" href={data.links.results}>All results</a></p>
             </div>
           </div>

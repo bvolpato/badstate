@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-badstate finds implicit invariants in code, and the runs that break them. A claim is one sentence that can be false. Checkers try to refute it on many machines. A ledger keeps every result in Git.
+badstate helps you turn a question about code into a reproducible check. It pins the source, suggests places to investigate, and runs tests, model checkers and proofs. A private ledger keeps the claims, controls and results.
 
 It is for computer science questions: algorithms, concurrent code, file formats, and distributed systems.
 
@@ -46,22 +46,22 @@ BADSTATE_LEDGER=badstate-results uv run badstate status
 ## Point it at a repository or a folder
 
 ```sh
-uv tool install --editable .              # once, so that `badstate` works in every directory
-badstate drive owner/project "can a job run twice?" --agent claude    # each call costs money
+uv tool install --editable .              # Make badstate available in other directories.
+badstate drive owner/project "can a job run twice?" --claims 6 --show
 ```
 
-This one command pins the source, makes a private ledger in `~/badstate/project`, and lets a headless agent take each step. It ends with one page, `report.html`. Instead of a repository on GitHub, you can name an address or a folder.
+The preview pins the source, creates a private ledger and prints the next task without calling a provider. You can also give a Git address or a folder. In the ledger directory, use `badstate step --claims 6` with your own agent. To authorize paid calls and send source to a provider, name an agent and set a call limit.
 
 ```sh
-badstate start ~/code/my-service          # only the pin and the leads
-badstate step                             # print the next step, for your own agent
-badstate serve ~/badstate                 # the pages of all your ledgers
-badstate report --out page.html           # the same pages as one file
+badstate drive project --claims 6 --agent claude --calls 12
+badstate status --strict --json           # Identify claims with gaps in their evidence.
+badstate serve                            # Browse this ledger on the local machine.
+badstate report --out page.html           # Write a private report that works offline.
 ```
 
-The page of a problem tells the scenario in plain words, step by step. It shows a chart of all states with the way to the bad one, what should happen next to what happens, the lines of the code, and the counterproof: the same check with a repair, which passes. The page of a promise that holds shows which changes would break it.
+On the evidence board, filter by project, reader assessment or draft status. Select a main run or control to see its inputs, outcome and available trace. The page distinguishes a code sample, an exhaustive search within bounds and a proof about a formal statement. Charts can combine states to make a trace easier to follow.
 
-`start` pins the source, and makes a private ledger outside of it. The agent writes the atlas, the claims, and the models. badstate runs the checks and returns the result, until each claim has a verdict that counts. [docs/DRIVE.md](docs/DRIVE.md) says what the agent can do, and what leaves your machine.
+Discovery uses source patterns and the questions that an agent proposes. It can miss bugs. A counterexample disproves one claim. A reader checks whether the behavior violates a real contract and whether callers can reach it. [The discovery guide](docs/DRIVE.md) explains how to extend a search and what leaves your machine.
 
 ## How it works
 
@@ -74,12 +74,14 @@ The page of a problem tells the scenario in plain words, step by step. It shows 
 | Pages | Claims, traces that play, proof trees, and the run of each machine |
 | Publisher | Copies results that a person approved into the results repository |
 
-A verdict counts only if four conditions hold: controls with known answers give those answers, two machines agree, a reader who did not write the formal statement finds it faithful, and the files did not change since the run.
+The board marks incomplete evidence as a draft. To clear it, every check needs a conclusive expected result, a control with the opposite answer, confirmation of every case on two host aliases, a current independent reading and a declared scope. Two hosts can repeat the same mistake in a harness.
 
 ## Use
 
 ```sh
 badstate check BS-001 --confirm 2      # run a claim, and confirm it on a second machine
+badstate recheck BS-001                # compare records with saved local checker output
+badstate assess --help                 # record a private interpretation of the contract
 badstate prove BS-001 midInside        # try many proofs on all machines
 badstate next                          # what needs attention, with your notes first
 badstate brief breaker BS-001          # the prompt for an agent that tries to refute a claim
@@ -104,7 +106,7 @@ Host addresses stay in that file. The ledger, the pages, and the logs show only 
 
 1. Create a directory for your ledger, and `systems/<slug>/system.yaml` in it, with an atlas of the parts. [The example](examples/systems/binary-search/system.yaml) shows the format.
 2. Write one claim per file in `systems/<slug>/claims/`.
-3. Add a model, a proof, or a harness, and at least one control that must fail.
+3. Add a model, a proof or a harness and at least one control with the opposite expected answer.
 4. Run `badstate check <claim> --confirm 2`.
 5. Ask a reader who did not write the statement to run `badstate review`.
 

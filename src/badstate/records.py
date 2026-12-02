@@ -104,6 +104,8 @@ class Control(Record):
     id: str
     title: str
     expect: Literal["holds", "refuted"] = "refuted"
+    # A negative control can require a particular violation in the recorded trace.
+    violated: str = ""
     # Engine settings that differ from the main run.
     set: dict[str, Any] = Field(default_factory=dict)
 
@@ -192,6 +194,22 @@ class Review(Record):
     reader: str
     verdict: Literal["faithful", "unfaithful", "partial"]
     notes: str
+
+    @property
+    def independent(self) -> bool:
+        reader, author = self.reader.strip().casefold(), self.author.strip().casefold()
+        return bool(reader and author and reader != author)
+
+
+AssessmentKind = Literal["bug", "conditional", "expected", "supported", "unresolved"]
+
+
+class Assessment(Record):
+    """A private judgment about the contract. It cannot set a checker verdict."""
+
+    kind: AssessmentKind
+    reason: str = Field(min_length=1)
+    digest: str
 
 
 # Machine records

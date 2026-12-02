@@ -1,25 +1,76 @@
 """Several ledgers on one page. A source that a person points at has its own ledger."""
 
-from contextlib import suppress
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
 from . import snapshot
-from .ledger import Ledger
+from .ledger import Ledger, LedgerError
 from .paths import repo_root
 from .status import ClaimStatus
 
 
+class ShelfError(RuntimeError):
+    """The pages cannot show the current evidence. A later request can try again."""
+
+
+def directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def find_roots(folders: list[Path]) -> list[Path]:
-    """Ledgers: the named folders, or the folders in them. Without a name, the ledger of here."""
+    """Accept each named ledger or folder of ledgers. Reject a missing or empty folder."""
     roots = []
     for folder in folders or [repo_root()]:
         folder = folder.expanduser().resolve()
-        inside = sorted(path.parent for path in folder.glob("*/systems") if path.is_dir())
-        roots += [folder] if (folder / "systems").is_dir() else inside
-        if not roots:
-            raise RuntimeError(f"{folder} has no ledger")
+        try:
+            if directory(folder / "systems"):
+                roots.append(folder)
+                continue
+            inside = sorted(folder.iterdir()) if directory(folder) else []
+            matches = [path.resolve() for path in inside if directory(path / "systems")]
+        except OSError as error:
+            raise ShelfError(f"Cannot read {folder}: {error}") from error
+        if not matches:
+            raise ShelfError(f"{folder} has no ledger")
+        roots.extend(matches)
     return list(dict.fromkeys(roots))
+
+
+def stamp(root: Path) -> tuple:
+    """Track individual files, including replacements that preserve the modification time."""
+    entries = []
+
+    def visit(folder: Path):
+        # Unlike glob, scandir reports unreadable directories.
+        with os.scandir(folder) as children:
+            for child in children:
+                if folder == root and child.name not in (
+                    "systems",
+                    "wins",
+                    "results",
+                    "index.jsonl",
+                    "scope.json",
+                ):
+                    continue
+                info = child.stat()
+                entries.append(
+                    (child.path, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                )
+                if stat.S_ISDIR(info.st_mode):
+                    if child.is_symlink():
+                        raise ShelfError(f"Cannot track a linked ledger directory: {child.path}")
+                    visit(Path(child.path))
+
+    visit(root)
+    return tuple(sorted(entries))
+
+
+type Page = tuple[Ledger, dict[str, dict[str, ClaimStatus]]]
 
 
 class Shelf:
@@ -28,33 +79,43 @@ class Shelf:
     def __init__(self, folders: list[Path]):
         self.folders = folders
         self.roots = find_roots(folders)
-        self.cache: dict[Path, tuple[tuple, Ledger, dict[str, dict[str, ClaimStatus]]]] = {}
+        self.cache: dict[Path, tuple[tuple, Page]] = {}
 
-    def stamp(self, root: Path) -> tuple:
-        newest, count = 0, 0
-        for path in (root / "systems").rglob("*"):
-            if path.is_file():
-                newest, count = max(newest, path.stat().st_mtime_ns), count + 1
-        return newest, count
+    def load(self, root: Path) -> Page:
+        key = stamp(root)
+        cached = self.cache.get(root)
+        if cached and cached[0] == key:
+            return cached[1]
+        ledger = Ledger(root)
+        for path in (root / "systems").iterdir():
+            if directory(path) and path.name not in ledger.systems:
+                raise ShelfError(f"{path} has no system.yaml")
+        for slug, item in ledger.systems.items():
+            if item.system.slug != slug:
+                raise ShelfError(
+                    f"{item.path}: system slug {item.system.slug!r} differs from {slug!r}"
+                )
+        page = ledger, snapshot.statuses(ledger)
+        if key != stamp(root):
+            raise ShelfError(f"{root} changed while reading the ledger. Try again.")
+        self.cache[root] = key, page
+        return page
 
-    def load(self, root: Path) -> tuple[Ledger, dict[str, dict[str, ClaimStatus]]]:
-        key = self.stamp(root)
-        if root not in self.cache or self.cache[root][0] != key:
-            ledger = Ledger(root)
-            self.cache[root] = (key, ledger, snapshot.statuses(ledger))
-        return self.cache[root][1:]
-
-    def all(self) -> list[tuple[Ledger, dict[str, dict[str, ClaimStatus]]]]:
-        """Each ledger that can be read. One that an agent edits now can be broken for a moment."""
+    def all(self) -> list[Page]:
+        """Load every requested ledger before looking up a claim or writing a note."""
         found = []
-        with suppress(RuntimeError):
-            self.roots = find_roots(self.folders)
+        owners = {}
+        self.roots = find_roots(self.folders)
         for root in self.roots:
             try:
-                found.append(self.load(root))
-            except Exception:
-                if root in self.cache:
-                    found.append(self.cache[root][1:])
+                ledger, statuses = self.load(root)
+            except (LedgerError, OSError, ValueError, KeyError) as error:
+                raise ShelfError(f"Cannot read {root}: {error}") from error
+            for slug in statuses:
+                if slug in owners:
+                    raise ShelfError(f"duplicate system {slug!r} in {owners[slug]} and {root}")
+                owners[slug] = root
+            found.append((ledger, statuses))
         return found
 
     def find(self, slug: str, claim_id: str) -> tuple[Ledger, ClaimStatus] | None:
@@ -65,17 +126,17 @@ class Shelf:
         return None
 
     def index(self, live: bool) -> dict[str, Any]:
-        parts = [snapshot.index(ledger, found, live) for ledger, found in self.all()]
-        if not parts:
-            raise RuntimeError("no ledger can be read")
-        for part in parts:
-            # An old win can belong to a system with the same name in another ledger.
-            names = {item["slug"] for item in part["systems"]}
-            part["wins"] = [
-                win
-                for win in part["wins"]
-                if all(ref.partition("/")[0] in names for ref in win["claims"])
-            ]
+        parts = []
+        for ledger, found in self.all():
+            try:
+                part = snapshot.index(ledger, found, live)
+            except (LedgerError, OSError, ValueError, KeyError) as error:
+                raise ShelfError(f"Cannot read {ledger.root}: {error}") from error
+            for win in part["wins"]:
+                for ref in win["claims"]:
+                    if ref.partition("/")[0] not in found:
+                        raise ShelfError(f"{win['id']} refers to {ref!r} outside {ledger.root}")
+            parts.append(part)
         joined = dict(parts[0])
         for key in ("systems", "next", "runs", "notes", "wins"):
             joined[key] = [item for part in parts for item in part[key]]

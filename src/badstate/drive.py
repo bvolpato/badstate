@@ -9,7 +9,6 @@ A call costs money. The person names the agent and the number of calls.
 
 import json
 import os
-import re
 import subprocess
 import time
 from collections import Counter
@@ -210,17 +209,19 @@ def changes_to_see(before: dict, after: dict) -> list[str]:
 
 
 def reply_of(text: str) -> dict | None:
-    """The last line of JSON in a reply."""
-    for line in reversed(text.strip().splitlines()):
-        found = re.search(r"\{.*\}", line)
-        if found:
-            try:
-                data = json.loads(found.group(0))
-            except ValueError:
-                continue
-            if data.get("verdict") in ("faithful", "partial", "unfaithful") and data.get("notes"):
-                return data
-    return None
+    """Read only the final answer. An earlier example is not a review."""
+    try:
+        data = json.loads(text.strip().rsplit("\n", 1)[-1])
+    except ValueError:
+        return None
+    if (
+        not isinstance(data, dict)
+        or data.get("verdict") not in ("faithful", "partial", "unfaithful")
+        or not isinstance(data.get("notes"), str)
+        or not data["notes"].strip()
+    ):
+        return None
+    return data
 
 
 def ask(argv: list[str], text: str, cwd: Path, log: Path, timeout: int) -> str:
@@ -272,11 +273,12 @@ def drive(
     hosts: dict[str, Host],
     agent: str,
     calls: int,
-    limit: int = 3,
+    limit: int | None = None,
     model: str = "",
     timeout: int = 1800,
     say: Callable[[str], None] = print,
     call: Callable[..., str] = ask,
+    focus: str = "",
 ) -> Report:
     """Take steps until nothing is left, a person must decide, or the calls are used."""
     logs = state_dir() / "drive" / time.strftime(f"{slug}-%Y%m%d-%H%M%S")
@@ -297,19 +299,21 @@ def drive(
                 [ledger.find(step.ref)],
                 hosts=hosts,
                 confirm=step.confirm,
-                log=lambda line: None,
+                log=say,
                 on_attempt=lambda system, item: say(
                     f"  {item.outcome.verdict:12} {item.check} {item.variant} on {item.host}: {item.outcome.summary}"
                 ),
             )
-            if not found.written and (
-                step.confirm > 1
-                or Planner(Ledger(root), slug, len(hosts), limit, skip).next().key == step.key
+            # Inconclusive attempts on a second host leave the first result in place.
+            # Do not repeat the same unfinished step indefinitely.
+            tries[step.key] += 1
+            if (not found.written or tries[step.key] >= TRIES) and (
+                Planner(Ledger(root), slug, len(hosts), limit, skip).next().key == step.key
             ):
                 skip.add(step.key)
-                say("  no host can run this")
+                say("  the requested runs are incomplete")
             continue
-        if report.calls == calls:
+        if report.calls >= calls:
             report.stopped = (
                 f"all {calls} calls are used. Next: {step.role} for {step.ref}, {step.why}"
             )
@@ -327,7 +331,7 @@ def drive(
         reply = ""
         try:
             reply = call(
-                command(agent, mode, model), prompt(ledger, step, True), root, log, timeout
+                command(agent, mode, model), prompt(ledger, step, True, focus), root, log, timeout
             )
         finally:
             violations, changed = guard.close()
@@ -335,7 +339,9 @@ def drive(
             for name in violations:
                 say(f"  restored {name}: this step may not change it")
         took = f"{time.time() - started:.0f} s"
-        if step.role == "reader":
+        if step.role == "reader" and violations:
+            say("  the reader changed files, so its answer was discarded")
+        elif step.role == "reader":
             verdict = record_review(Ledger(root), step, reply, agent)
             say(f"  {verdict or 'no verdict in the reply'} ({took})")
         else:
@@ -345,3 +351,8 @@ def drive(
             report.notes += notes
             for note in notes:
                 say(f"  note: {note}")
+            if step.role == "miner" and not changed and reply.strip().endswith("NO_MORE_CLAIMS"):
+                report.stopped = (
+                    "The miner found no further testable promises. Coverage is incomplete."
+                )
+                return report

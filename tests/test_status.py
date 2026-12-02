@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from test_wins import add_claim
 
 from badstate.blobs import BlobStore
 from badstate.engines import ENGINES, Context
@@ -78,6 +79,29 @@ def status(ledger, tmp_path):
 
 def test_no_attempt_is_open(ledger, tmp_path):
     assert status(ledger, tmp_path).verdict == "open"
+
+
+@pytest.mark.parametrize(
+    ("verdict", "changes"),
+    [
+        ("holds", {"strength": "proved"}),
+        ("holds", {"stats": {"cases": 0}}),
+        ("refuted", {"counterexample": None}),
+    ],
+)
+def test_invalid_legacy_harness_records_do_not_count(ledger, tmp_path, verdict, changes):
+    add_claim(ledger, "other", "A-001", subject="code", verdict=verdict)
+    system = Ledger(ledger.root).systems["other"]
+    ctx = Context(system, BlobStore(tmp_path / "blobs"))
+    for item in system.attempts("A-001"):
+        if item.role == "main":
+            item.outcome = item.outcome.model_copy(update=changes)
+            path = system.write_attempt(item)
+    original = path.read_bytes()
+    check = system_status(ctx)["A-001"].checks[0]
+    assert check.verdict == "inconclusive" and check.controls == "passed"
+    assert check.confirmations == 0 and check.strength is None
+    assert path.read_bytes() == original
 
 
 def test_a_result_without_its_control_is_not_enough(ledger, tmp_path):
@@ -265,7 +289,7 @@ def test_a_model_without_a_state_says_nothing(model, tmp_path):
             job_id="j",
             attempt_id="a",
             outcome="exited",
-            steps=[{"state": "done", "exit": 0, "wall_ms": 1}],
+            steps=[{"state": "exited", "exit": 0, "wall_ms": 1}],
             outputs=[{"path": "step0.stdout", "sha256": sha, "size": len(text)}],
             sandbox="none",
             os="linux",

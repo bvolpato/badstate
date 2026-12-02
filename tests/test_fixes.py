@@ -7,7 +7,24 @@ from badstate import snapshot
 from badstate.fixes import all_fixes, render
 from badstate.ledger import Ledger
 
+BASE = "b" * 40
 COMMIT = "c" * 40
+CLAIM = """id: {id}
+title: Test {id}
+statement: The result is right.
+kind: invariant
+origin: stated
+checks:
+  - id: run
+    title: Replay
+    engine: python
+    subject: code
+    bounds: One input at each revision.
+    expect: {expect}
+    config: {{script: {id}.py, pinned: true, commit: "{note}"}}
+    controls:
+      - {{id: other, title: Other revision, expect: {other}, set: {{commit: "REVISION"}}}}
+"""
 FIX = """id: F-001
 title: Fix it
 finding: one/A-001
@@ -37,14 +54,32 @@ def ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     made = Ledger(tmp_path / "ledger")
-    add_claim(made, "one", "A-001", verdict="refuted", subject="code")
-    add_claim(made, "one", "A-002", subject="code", note=COMMIT)
+    monkeypatch.setattr(
+        "badstate.engines.harness.pinned_archive", lambda _, rev, paths: rev.encode()
+    )
+    source = {"type": "git", "repo": "https://github.com/someone/project", "commit": BASE}
+    folder = made.root / "systems" / "one"
+    folder.mkdir(parents=True)
+    for claim_id, rev, control, verdict in (
+        ("A-001", BASE, COMMIT, "refuted"),
+        ("A-002", COMMIT, BASE, "holds"),
+    ):
+        (folder / f"{claim_id}.py").write_text("pass\n")
+        add_claim(
+            made,
+            "one",
+            claim_id,
+            verdict,
+            note=rev,
+            source=source,
+            template=CLAIM.replace("REVISION", control),
+        )
     (made.root / "fixes").mkdir()
     return made
 
 
 def load(ledger, by="the maintainer", commit=COMMIT, extra=""):
-    text = FIX.format(base="b" * 40, commit=commit, by=by) + extra
+    text = FIX.format(base=BASE, commit=commit, by=by) + extra
     (ledger.root / "fixes" / "F-001.yaml").write_text(text)
     fresh = Ledger(ledger.root)
     return all_fixes(fresh, snapshot.statuses(fresh))["F-001"]
@@ -72,8 +107,8 @@ def test_the_evidence_must_be_about_the_same_commit(ledger):
 
 
 def test_a_fix_that_was_not_seen_to_work_is_not_ready(ledger):
-    path = ledger.root / "systems" / "one" / "A-002.smt2"
-    path.write_text(path.read_text() + " ; edited")
+    path = ledger.root / "systems" / "one" / "A-002.py"
+    path.write_text(path.read_text() + "# edited")
     assert {"verified", "solid", "reader"} <= missing(load(ledger))
 
 

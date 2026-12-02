@@ -1,97 +1,132 @@
-import { useState } from "react";
-import { Mark, Prose, look } from "./parts";
-import { Draft, SeverityMark, confirmed, headlineOf, proofOf } from "./report";
-import type { ClaimSummary, Index, Shape, System } from "./types";
+import { ASSESSMENTS, assessmentOf, gapsOf, headlineOf, refutedOnCode, scopesOf } from "./evidence";
+import { Mark, look } from "./parts";
+import { Draft, SeverityMark } from "./report";
+import type { ClaimSummary, Index, Shape } from "./types";
 
-const WEIGHT: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, "": 0 };
-const isProblem = (claim: ClaimSummary) => claim.verdict === "refuted" && !claim.dead;
-const isPromise = (claim: ClaimSummary) => claim.verdict === "holds";
-const link = (claim: ClaimSummary) => `#/r/${claim.ref}`;
+const WEIGHT = { critical: 4, high: 3, medium: 2, low: 1, "": 0 };
+const PRIORITY = { bug: 4, conditional: 3, unresolved: 2, stale: 1, none: 1, supported: 0, expected: 0 };
+const GROUPS = [
+  ["", "All claims"], ["code", "Refuted on code"], ["model", "Refuted on models only"],
+  ["holds", "Holds in scope"], ["open", "Undecided"],
+];
+const groupOf = (claim: ClaimSummary) =>
+  claim.verdict === "refuted" ? (refutedOnCode(claim) ? "code" : "model") : claim.verdict === "holds" ? "holds" : "open";
 
-/** Everything in one view: what is wrong, what holds, and what nobody knows yet. */
-export function Board({ index }: { index: Index }) {
-  const [only, setOnly] = useState("");
-  const systems = index.systems.filter((item) => item.claims.length > 0);
-  const chosen = systems.filter((item) => !only || item.slug === only);
-  const claims = chosen.flatMap((system) => system.claims.map((claim) => ({ claim, system })));
-  const problems = claims.filter(({ claim }) => isProblem(claim))
-    .sort((a, b) => Number(confirmed(b.claim)) - Number(confirmed(a.claim)) || WEIGHT[b.claim.severity ?? ""] - WEIGHT[a.claim.severity ?? ""] || Number(b.claim.finding) - Number(a.claim.finding));
-  const promises = claims.filter(({ claim }) => isPromise(claim)).sort((a, b) => Number(confirmed(b.claim)) - Number(confirmed(a.claim)));
-  const sure = [problems, promises].map((items) => items.filter(({ claim }) => confirmed(claim)).length);
-  const drafts = problems.length + promises.length - sure[0] - sure[1];
-  const open = claims.filter(({ claim }) => !isProblem(claim) && !isPromise(claim) && !claim.dead);
-  const real = problems.filter(({ claim }) => claim.finding).length;
-  const checked = claims.reduce((sum, { claim }) => sum + claim.evidence.reduce((part, item) => part + (item.cases ?? 0), 0), 0);
+export const ALL_CLAIMS = { system: "", group: "", assessment: "", query: "", drafts: false };
+
+export function Board({ index, filters, setFilters }: {
+  index: Index; filters: typeof ALL_CLAIMS; setFilters: (filters: typeof ALL_CLAIMS) => void;
+}) {
+  const update = (change: Partial<typeof filters>) => setFilters({ ...filters, ...change });
+  const words = filters.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const chosen = index.systems.filter((item) => !filters.system || item.slug === filters.system);
+  const parked = chosen.reduce((n, item) => n + (item.parked ?? 0), 0);
+  const claims = chosen.flatMap((system) => system.claims.map((claim) => ({ claim, system })))
+    .filter(({ claim, system }) => {
+      if (claim.dead || (filters.drafts && !gapsOf(claim).length)) return false;
+      const text = [claim.ref, system.title, claim.title, claim.headline, claim.statement, claim.assessment?.reason].join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  const assessed = claims.filter(({ claim }) => !filters.assessment || assessmentOf(claim) === filters.assessment);
+  const opinions = Object.entries(ASSESSMENTS).map(([key, name]) => ({
+    key, name, count: claims.filter(({ claim }) =>
+      (!filters.group || groupOf(claim) === filters.group) && assessmentOf(claim) === key).length,
+  })).filter(({ count }) => count > 0);
+  const results = assessed.filter(({ claim }) => !filters.group || groupOf(claim) === filters.group)
+    .sort(({ claim: a }, { claim: b }) =>
+      PRIORITY[assessmentOf(b)] - PRIORITY[assessmentOf(a)] ||
+      Number(!!gapsOf(a).length) - Number(!!gapsOf(b).length) ||
+      WEIGHT[b.severity ?? ""] - WEIGHT[a.severity ?? ""]);
   return (
     <article className="board">
-      <h1>{problems.length > 0 ? "What can go wrong" : "What holds"}</h1>
-      <p className="lead">
-        {count(problems.length, "promise")} {problems.length === 1 ? "breaks" : "break"}{real > 0 && <>, {real === problems.length ? (real === 1 ? "on the real code" : "all on the real code") : `${real} of them on the real code`}</>}. {count(promises.length, "promise")} {promises.length === 1 ? "holds" : "hold"} within the stated bounds.
-        {drafts > 0 && <> {drafts} of these results {drafts === 1 ? "is a draft" : "are drafts"}: an independent reader or a second machine is missing.</>}
-        {checked > 0 && <> The checkers looked at {checked.toLocaleString("en-US")} states and cases.</>}
-      </p>
-      <div className="systems">{systems.map((system) => (
-        <div key={system.slug} className={`system ${only === system.slug ? "on" : ""}`}>
-          <button className="pick" onClick={() => setOnly(only === system.slug ? "" : system.slug)} aria-pressed={only === system.slug}>{system.title}</button>
-          <p className="faint">{system.source.repo.replace(/^https:\/\/(github\.com\/)?/, "")}{system.source.commit && ` at ${system.source.commit.slice(0, 8)}`}</p>
-          <p className="marks">{[...system.claims].filter((claim) => !claim.dead).sort((a, b) => order(a) - order(b)).map((claim) => (
-            <a key={claim.ref} href={link(claim)} className={look(claim.verdict).tone} title={`${claim.id}: ${headlineOf(claim)}`} aria-label={`${claim.id}, ${look(claim.verdict).label}: ${headlineOf(claim)}`}>{look(claim.verdict).icon}</a>
-          ))}</p>
-          <p className="faint">{tally(system)}</p>
+      <h1>Evidence by claim</h1>
+      <p className="lead">One counterexample can refute a claim. To call it a bug, check whether the behavior breaks a promise to users. A passing sample only covers the cases that ran.</p>
+      <div className="board-search">
+        <label>System
+          <select value={filters.system} onChange={(event) => update({ system: event.target.value })}>
+            <option value="">All systems</option>
+            {index.systems.map((item) => <option key={item.slug} value={item.slug}>{item.title}</option>)}
+          </select>
+        </label>
+        <label>Reader assessment
+          <select value={filters.assessment} onChange={(event) => update({ assessment: event.target.value })}>
+            <option value="">All assessments</option>
+            {Object.entries(ASSESSMENTS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+        </label>
+        <label>Search claims
+          <input type="search" value={filters.query} onChange={(event) => update({ query: event.target.value })} placeholder="ID, statement or reason" />
+        </label>
+        <label className="draft-filter"><input type="checkbox" checked={filters.drafts} onChange={(event) => update({ drafts: event.target.checked })} />Drafts only</label>
+      </div>
+      <div className="view-counts" role="group" aria-label="Filter by checker result">
+        {GROUPS.map(([key, name]) => {
+          const n = assessed.filter(({ claim }) => !key || groupOf(claim) === key).length;
+          return <button key={key} aria-pressed={key === filters.group} onClick={() => update({ group: key })}>
+            <b>{n}</b> {name}
+          </button>;
+        })}
+      </div>
+      {opinions.some(({key}) => key !== "none") && <div className="opinions" role="group" aria-label="Filter claims by interpretation">
+        <div className="segments" aria-hidden="true">
+          {opinions.map(({key, count}) => <span key={key} className={key} style={{flexGrow: count}} />)}
         </div>
-      ))}</div>
-      {only && <p><button onClick={() => setOnly("")}>show all systems</button></p>}
-
-      {problems.length > 0 && <section><h2>Problems</h2>
-        {problems.map(({ claim, system }) => (
-          <a key={claim.ref} className="row" href={link(claim)}>
-            <span className="row-shape">{claim.shape ? <Lanes shape={claim.shape} /> : <span className="row-icon">✕</span>}</span>
-            <span className="row-text">
-              <span className="row-title">{headlineOf(claim)}</span>
-              {claim.impact && <span className="row-impact"><Prose text={claim.impact} /></span>}
-              <span className="meta"><SeverityMark severity={claim.severity} /><Draft claim={claim} /><span>{system.title}</span><span>{claim.finding ? "on the real code" : "in a model"}</span><Ticks claim={claim} /></span>
-            </span>
-          </a>
-        ))}</section>}
-
-      {promises.length > 0 && <section><h2>Promises that hold</h2>
-        <div className="cards">{promises.map(({ claim, system }) => (
-          <a key={claim.ref} className="card link" href={link(claim)}>
-            <h3><Mark verdict="holds" /> {headlineOf(claim)}</h3>
-            <p className="meta"><span>{system.title}</span><span>{strength(claim)}</span><Draft claim={claim} /><Ticks claim={claim} /></p>
-          </a>
-        ))}</div></section>}
-
-      {open.length > 0 && <section><h2>Not decided yet</h2>
-        <div className="cards">{open.map(({ claim, system }) => (
-          <a key={claim.ref} className="card link" href={link(claim)}>
-            <h3><Mark verdict={claim.verdict} /> {headlineOf(claim)}</h3>
-            <p className="meta"><span>{system.title}</span><span>{look(claim.verdict).label}</span></p>
-          </a>
-        ))}</div></section>}
+        <div className="legend">
+          {opinions.map(({key, count, name}) => <button className={key} key={key}
+            aria-pressed={key === filters.assessment}
+            onClick={() => update({assessment: filters.assessment === key ? "" : key})}>
+            {name} <b>{count}</b>
+          </button>)}
+        </div>
+      </div>}
+      <div className="meta">
+        <span role="status">{results.length} {results.length === 1 ? "claim" : "claims"} shown</span>
+        {parked > 0 && <span>{parked} parked {parked === 1 ? "claim" : "claims"} excluded</span>}
+        {Object.values(filters).some(Boolean) && <button onClick={() => setFilters(ALL_CLAIMS)}>Clear filters</button>}
+        <span>Counts refer to claims. Several may describe one defect. Reader assessments may be AI-written.</span>
+      </div>
+      {results.length === 0 ? <p className="lead">No active claims match this view.</p> : <>
+        <details>
+          <summary>Map of results by system</summary>
+          <div className="systems">{chosen.map((system) => {
+            const rows = results.filter((row) => row.system === system);
+            return rows.length > 0 && <div key={system.slug} className="system">
+              <a href={`#/s/${system.slug}`}>{system.title}</a>
+              <p className="faint">{system.source.repo.replace(/^https:\/\/(github\.com\/)?/, "")}{system.source.commit && ` at ${system.source.commit.slice(0, 8)}`}</p>
+              <p className="marks">{rows.map(({ claim }) => {
+                const label = `${claim.id}, ${look(claim.verdict).label}, ${ASSESSMENTS[assessmentOf(claim)]}. ${headlineOf(claim)}`;
+                return <a key={claim.ref} href={`#/r/${claim.ref}`} className={look(claim.verdict).tone} title={label} aria-label={label}>{look(claim.verdict).icon}</a>;
+              })}</p>
+            </div>;
+          })}</div>
+        </details>
+        {GROUPS.slice(1).map(([key, name]) => {
+          const rows = results.filter(({ claim }) => groupOf(claim) === key);
+          if (!rows.length) return null;
+          return <section key={key}>
+            <h2>{name} <span className="kind">{rows.length}</span></h2>
+            {rows.map(({ claim, system }) => {
+              const assessment = assessmentOf(claim);
+              return <a key={claim.ref} className="row" href={`#/r/${claim.ref}`}>
+                <span className="row-shape"><span><Mark verdict={claim.verdict} /> {claim.id}</span>
+                  {claim.shape && <Lanes shape={claim.shape} />}
+                </span>
+                <span className="row-text">
+                  <span className="meta"><span>{system.title}</span><Draft claim={claim} />
+                    <span className={`assessment-tag ${assessment}`}>{ASSESSMENTS[assessment]}</span>
+                    {(assessment === "bug" || assessment === "conditional") && <SeverityMark severity={claim.severity} />}
+                  </span>
+                  <span className="row-title">{headlineOf(claim)}</span>
+                  {claim.assessment && assessment === claim.assessment.kind && <span className="row-impact">{claim.assessment.reason}</span>}
+                  <span className="meta">{scopesOf(claim).map((text) => <span key={text}>{text}</span>)}</span>
+                </span>
+              </a>;
+            })}
+          </section>;
+        })}
+      </>}
     </article>
   );
-}
-
-const count = (value: number, word: string) => `${value === 0 ? "No" : value} ${word}${value === 1 ? "" : "s"}`;
-const order = (claim: ClaimSummary) => (isProblem(claim) ? 0 : isPromise(claim) ? 1 : 2);
-
-function tally(system: System): string {
-  const live = system.claims.filter((claim) => !claim.dead);
-  const bad = live.filter(isProblem).length, good = live.filter(isPromise).length, rest = live.length - bad - good;
-  return [bad && `${bad} broken`, good && `${good} hold`, rest && `${rest} open`].filter(Boolean).join(", ");
-}
-
-function strength(claim: ClaimSummary): string {
-  const all = claim.evidence.map((item) => item.strength);
-  const cases = Math.max(0, ...claim.evidence.map((item) => item.cases ?? 0));
-  const word = all.includes("proved") ? "proved" : all.includes("bounded") ? "every case in the bounds" : "sampled";
-  return cases ? `${word}, ${cases.toLocaleString("en-US")} cases` : word;
-}
-
-function Ticks({ claim }: { claim: ClaimSummary }) {
-  const proof = proofOf(claim);
-  return <span className="ticks" title={proof.map((item) => `${item.ok ? "✓" : "○"} ${item.name}`).join("\n")}>{proof.map((item) => <Mark key={item.name} verdict={item.ok ? "holds" : "open"} />)}</span>;
 }
 
 /** The shape of a counterexample: who acts when, and where it ends. */

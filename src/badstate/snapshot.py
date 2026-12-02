@@ -8,7 +8,7 @@ import subprocess
 import time
 from typing import Any
 
-from . import __version__
+from . import __version__, assessment
 from .blobs import BlobStore
 from .charts import read_chart
 from .days import day_of
@@ -19,7 +19,7 @@ from .ledger import Ledger, SystemDir
 from .published import win_rows
 from .records import Explanation
 from .status import CellStatus, CheckStatus, ClaimStatus, next_actions, system_status
-from .steering import read_notes
+from .steering import parked, read_notes
 from .wins import all_wins, ordered
 
 MAX_FILE = 200_000
@@ -49,6 +49,8 @@ def claim_summary(slug: str, status: ClaimStatus) -> dict[str, Any]:
         "depends_on": claim.depends_on,
         "verdict": status.verdict,
         "finding": status.finding,
+        "gaps": status.gaps,
+        "assessment": assessment.read(status),
         "surprise": status.surprise,
         "dead": claim.dead,
         "headline": told.headline if told else "",
@@ -103,15 +105,18 @@ def cases(check: CheckStatus) -> int:
     return total
 
 
-def changes(check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
-    """What a control changes: settings, and lines of the source."""
-    main, mine = check.check.config, cell.cell.config
-    if cell.cell.role != "control":
-        return {}
+def changes(check: CheckStatus, cell: CellStatus, pinned: str = "") -> dict[str, Any]:
+    """Compare controls with the main settings. Show edits to the main source too."""
+    mine = cell.cell.config
+    main = check.check.config if cell.cell.role == "control" else {}
     before, after = main.get("constants", {}), mine.get("constants", {})
     patch = mine.get("slice", {}).get("patch", [])
     old = main.get("slice", {}).get("patch", [])
-    commit = mine.get("slice", {}).get("commit") or mine.get("commit", "")
+    commit = mine.get("slice", {}).get("commit") or mine.get("commit") or pinned
+    original = main.get("slice", {}).get("commit") or main.get("commit") or pinned
+    settings = set(mine) - {"slice", "constants", "commit"}
+    if mine.get("slice", {}).get("files") != main.get("slice", {}).get("files"):
+        settings.add("slice")
     return {
         "constants": [
             {"name": key, "before": before.get(key), "after": value}
@@ -120,7 +125,8 @@ def changes(check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
         ],
         "patch": [item for item in patch if item not in old],
         "undone": [item for item in old if item not in patch],
-        "commit": commit if commit != main.get("commit", "") else "",
+        "commit": commit if commit != original else "",
+        "settings": sorted(key for key in settings if mine.get(key) != main.get(key)),
     }
 
 
@@ -174,20 +180,46 @@ def excerpt(status: ClaimStatus, file: str, lines: str) -> dict[str, Any] | None
     }
 
 
+def display_numbers(value: Any) -> Any:
+    """Keep large integer witnesses exact when the browser reads JSON."""
+    if type(value) is int and abs(value) >= 2**53:
+        return str(value)
+    if isinstance(value, list):
+        return [display_numbers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: display_numbers(item) for key, item in value.items()}
+    return value
+
+
 def cell_data(status: ClaimStatus, check: CheckStatus, cell: CellStatus) -> dict[str, Any]:
     best = cell.best
     return {
         "variant": cell.cell.variant,
         "role": cell.cell.role,
         "title": cell.cell.extra.get("title", ""),
-        "expect": cell.cell.expect if cell.cell.role == "control" else "holds",
-        "point": cell.cell.extra.get("point", {}),
+        "expect": cell.cell.expect if cell.cell.role == "control" else check.check.expect,
+        "required_violation": cell.cell.extra.get("violated", ""),
+        "control_error": cell.control_error if cell.cell.role == "control" else "",
+        "disagreements": [
+            {
+                "host": item.host,
+                "checker": name,
+                "verdict": item.outcome.verdict,
+                "summary": item.outcome.summary,
+            }
+            for name, items in [(check.check.engine, cell.conclusive), *cell.opinions.items()]
+            for item in items
+            if item.outcome.verdict != "inconclusive"
+        ]
+        if cell.verdict == "conflict"
+        else [],
+        "point": display_numbers(cell.cell.extra.get("point", {})),
         "verdict": cell.verdict,
         "hosts": cell.hosts,
         "stale": cell.stale,
         "refusal": cell.refusal,
         "job_id": cell.job_id,
-        "changes": changes(check, cell),
+        "changes": display_numbers(changes(check, cell, status.system.system.source.commit)),
         "chart": read_chart(status.system, status.claim.id, check.check.id, cell)
         if check.check.chart
         else None,
@@ -205,7 +237,9 @@ def cell_data(status: ClaimStatus, check: CheckStatus, cell: CellStatus) -> dict
             }
             for item in cell.attempts
         ],
-        "outcome": best.outcome.model_dump(mode="json", exclude_none=True, by_alias=True)
+        "outcome": display_numbers(
+            best.outcome.model_dump(mode="json", exclude_none=True, by_alias=True)
+        )
         if best
         else None,
     }
@@ -277,11 +311,13 @@ def claim_detail(slug: str, status: ClaimStatus, code: bool = False) -> dict[str
     }
 
 
-def runs(ledger: Ledger) -> list[dict[str, Any]]:
+def runs(ledger: Ledger, omit: set[str] | None = None) -> list[dict[str, Any]]:
     """Every run with its attempts, newest first. Attempts come from the ledger."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for slug, system in ledger.systems.items():
         for claim_id in system.claims:
+            if omit and f"{slug}/{claim_id}" in omit:
+                continue
             for item in system.attempts(claim_id):
                 grouped.setdefault(item.run_id, []).append(
                     {
@@ -361,6 +397,7 @@ def win_data(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]]) -> list[d
 
 
 def index(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]], live: bool) -> dict[str, Any]:
+    omitted = parked(ledger) if live else set()
     return {
         "version": __version__,
         # A copy tells the day, and not when somebody works.
@@ -375,15 +412,26 @@ def index(ledger: Ledger, found: dict[str, dict[str, ClaimStatus]], live: bool) 
                 "question": read_leads(item).get("focus", "") if live else "",
                 "source": item.system.source.model_dump(),
                 "atlas": item.system.atlas.model_dump(by_alias=True),
-                "claims": [claim_summary(slug, status) for status in found[slug].values()],
-                "labs": [lab_data(slug, found[slug], lab) for lab in item.system.labs],
+                "parked": sum(f"{slug}/{name}" in omitted for name in found[slug]),
+                "claims": [
+                    claim_summary(slug, status)
+                    for name, status in found[slug].items()
+                    if f"{slug}/{name}" not in omitted
+                ],
+                "labs": [
+                    lab_data(slug, found[slug], lab)
+                    for lab in item.system.labs
+                    if not any(f"{slug}/{ref.partition('/')[0]}" in omitted for ref in lab.checks)
+                ],
             }
             for slug, item in ledger.systems.items()
         ],
-        "next": next_actions(ledger, found),
-        "runs": runs(ledger),
+        "next": [
+            row for row in next_actions(ledger, found) if row["ref"].split()[0] not in omitted
+        ],
+        "runs": runs(ledger, omitted),
         "notes": read_notes(ledger),
-        "wins": win_data(ledger, found),
+        "wins": [win for win in win_data(ledger, found) if omitted.isdisjoint(win["claims"])],
     }
 
 

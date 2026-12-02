@@ -11,7 +11,10 @@ async function load<T>(path: string): Promise<T> {
     return HELD[path] as T;
   }
   const response = await fetch(path, { cache: "no-store" });
-  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.error === "string" && body.error.trim() ? body.error : `${path}: ${response.status}`);
+  }
   return response.json();
 }
 

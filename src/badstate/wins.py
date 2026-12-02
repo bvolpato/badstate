@@ -17,8 +17,8 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from .canon import digest
-from .ledger import Ledger, read_yaml
+from .canon import digest, sha256
+from .ledger import Ledger, SystemDir, read_record, read_yaml
 from .records import Record
 from .status import ClaimStatus
 
@@ -70,6 +70,7 @@ class WinStatus:
     gates: list[Gate]
     evidence: dict[str, Any]
     digest: str
+    content_digest: str
     published: list[dict[str, Any]]
 
     @property
@@ -129,6 +130,80 @@ def read_log(ledger: Ledger) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def closure(win: Win, found: dict[str, dict[str, ClaimStatus]]) -> dict[str, set[str]]:
+    """The claims to copy: those of the wins, and those that they rest on."""
+    wanted: dict[str, set[str]] = {}
+    todo = list(win.claims)
+    while todo:
+        slug, _, claim_id = todo.pop().partition("/")
+        if claim_id in wanted.setdefault(slug, set()):
+            continue
+        wanted[slug].add(claim_id)
+        if claim_id not in found.get(slug, {}):
+            continue
+        claim = found[slug][claim_id].claim
+        todo += [f"{slug}/{other}" for other in claim.depends_on]
+        todo += [
+            f"{slug}/{check.validated_by.partition('/')[0]}"
+            for check in claim.checks
+            if check.validated_by
+        ]
+        todo += explained_claims(found[slug][claim_id])
+    return wanted
+
+
+def explained_claims(status: ClaimStatus) -> list[str]:
+    """Claims that an explanation names must exist next to it."""
+    explanation = status.system.explanations.get(status.claim.id)
+    names = []
+    for sentence in (
+        [*explanation.sentences, *explanation.next, *explanation.limits] if explanation else []
+    ):
+        for reference in sentence.refs:
+            kind, _, rest = reference.partition(":")
+            if kind == "claim":
+                names.append(rest if "/" in rest else f"{status.system.slug}/{rest}")
+    return names
+
+
+def claim_files(system: SystemDir, status: ClaimStatus) -> list[str]:
+    """The exact source files that approval covers and publication copies."""
+    claim_id = status.claim.id
+    names = [f"claims/{claim_id}.yaml"]
+    if system.file(f"explain/{claim_id}.yaml").is_file():
+        names.append(f"explain/{claim_id}.yaml")
+    for check in status.checks:
+        review = f"reviews/{claim_id}-{check.check.id}.yaml"
+        if system.file(review).is_file():
+            names.append(review)
+        names += system.covered_files(check.check)
+        names += [item["file"] for item in check.check.config.get("obligations", [])]
+        if (
+            any(cell.cell.config.get("tools") for cell in check.cells)
+            and system.file("tools.toml").exists()
+        ):
+            names.append("tools.toml")
+    return sorted(set(names))
+
+
+def content_digest(claims: dict[str, ClaimStatus]) -> str:
+    """Bind approval to the files and records we copy without changing published result IDs."""
+    files, records = {}, {}
+    for reference, status in claims.items():
+        system = status.system
+        for name in ["system.yaml", *claim_files(system, status)]:
+            key = f"{system.slug}/{name}"
+            if key not in files and system.file(name).is_file():
+                files[key] = sha256(system.read(name))
+        records[reference] = [
+            digest(item.model_dump(mode="json", exclude_none=True, by_alias=True))
+            for check in status.checks
+            for cell in check.cells
+            for item in cell.conclusive
+        ]
+    return digest({"files": files, "records": records})
+
+
 TOLD = ("none-needed", "fixed", "public")
 
 
@@ -149,7 +224,17 @@ def embargoes(wins: dict[str, Win], found: dict[str, dict[str, ClaimStatus]]) ->
                 held[reference.partition("/")[0]] = f"{win.id} is {win.disclosure.status}"
     for slug, claims in found.items():
         for claim_id, status in claims.items():
-            if status.finding and f"{slug}/{claim_id}" not in told:
+            if slug in held or f"{slug}/{claim_id}" in told:
+                continue
+            # Stale runs, disputes and missing controls cannot authorize disclosure.
+            code = {check.id: check for check in status.claim.checks if check.subject == "code"}
+            possible = any(check.expect == "refuted" for check in code.values()) or any(
+                item.role == "main"
+                and item.outcome.verdict == "refuted"
+                and (item.check in code or item.engine in ("cargo", "python", "trace"))
+                for item in status.system.attempts(claim_id)
+            )
+            if possible:
                 held.setdefault(slug, f"{claim_id} is a finding without a disclosure decision")
     return held
 
@@ -160,22 +245,34 @@ def win_status(
     found: dict[str, dict[str, ClaimStatus]],
     held: dict[str, str],
 ) -> WinStatus:
-    claims = {}
-    for reference in win.claims:
-        slug, _, claim_id = reference.partition("/")
-        claims[reference] = found[slug][claim_id]
-    checks = [check for status in claims.values() for check in status.checks]
+    wanted = closure(win, found)
+    copied, missing = {}, []
+    for slug, names in wanted.items():
+        for name in sorted(names):
+            reference = f"{slug}/{name}"
+            if name not in found.get(slug, {}):
+                missing.append(reference)
+            else:
+                copied[reference] = found[slug][name]
+    claims = {ref: copied[ref] for ref in win.claims if ref in copied}
+    checks = [check for status in copied.values() for check in status.checks]
     evidence = evidence_of(claims)
     text = win.model_dump(mode="json", exclude={"disclosure"})
     current = digest({"win": text, "evidence": evidence})
     base = wins_dir(ledger)
     pin = read_json(base / "pins" / f"{win.id}.json")
     approval = read_json(base / "approvals" / f"{win.id}.json")
+    content = content_digest(copied)
+    approved = (
+        approval is not None
+        and approval.get("digest") == current
+        and approval.get("content_digest") == content
+    )
 
     def each(test) -> list[str]:
         return [
-            f"{status.claim.id}/{check.check.id}"
-            for status in claims.values()
+            f"{ref}/{check.check.id}"
+            for ref, status in copied.items()
             for check in status.checks
             if not test(check)
         ]
@@ -183,31 +280,65 @@ def win_status(
     def gate(name: str, bad: list[str], good: str) -> Gate:
         return Gate(name, not bad, ", ".join(bad) if bad else good)
 
+    def matches(system: SystemDir, name: str, record: Record | None) -> bool:
+        path = system.file(name)
+        return record is not None and path.is_file() and read_record(type(record), path) == record
+
     hosts = min((check.confirmations for check in checks), default=0)
     sources = win.novelty.status != "unknown" and (
         win.novelty.status == "known" or bool(win.novelty.sources)
     )
     gates = [
-        gate("verdict", each(lambda check: check.verdict in ("holds", "refuted")), "conclusive"),
+        Gate(
+            "claims",
+            bool(claims)
+            and not missing
+            and all(status.checks and not status.claim.dead for status in copied.values()),
+            "Missing " + ", ".join(missing) if missing else "Includes " + ", ".join(sorted(copied)),
+        ),
+        gate("verdict", each(lambda check: check.expected), "expected"),
         gate("hosts", each(lambda check: check.confirmations >= MIN_HOSTS), f"{hosts} agree"),
-        gate("controls", each(lambda check: check.controls == "passed"), "all pass"),
+        gate(
+            "controls",
+            each(lambda check: check.opposing_control and check.controls == "passed"),
+            "all pass",
+        ),
         gate(
             "reader",
+            [
+                f"{ref}/{check.check.id}"
+                for ref, status in copied.items()
+                for check in status.checks
+                if check.review is None
+                or check.review_stale
+                or not check.review.independent
+                or check.review.verdict != "faithful"
+                or not matches(
+                    status.system, f"reviews/{status.claim.id}-{check.check.id}.yaml", check.review
+                )
+            ],
+            "faithful",
+        ),
+        gate(
+            "scope",
             each(
                 lambda check: (
-                    check.review is not None
-                    and not check.review_stale
-                    and check.review.verdict == "faithful"
+                    check.subject == check.check.subject
+                    and (check.check.bounds.strip() or check.check.engine == "lean")
                 )
             ),
-            "faithful",
+            "declared",
         ),
         gate(
             "explained",
             [
                 status.claim.id
-                for status in claims.values()
-                if status.claim.id not in status.system.explanations
+                for status in copied.values()
+                if not matches(
+                    status.system,
+                    f"explain/{status.claim.id}.yaml",
+                    status.system.explanations.get(status.claim.id),
+                )
             ],
             "each claim",
         ),
@@ -217,22 +348,21 @@ def win_status(
             "current" if pin and pin["digest"] == current else "run `badstate pin`",
         ),
         Gate("novelty", sources, f"{win.novelty.status}: {win.novelty.note}"),
-        disclosure_gate(win, held),
+        disclosure_gate(win, held, set(wanted)),
         Gate(
             "approved",
-            approval is not None and approval["digest"] == current,
-            "by a person" if approval and approval["digest"] == current else "not yet",
+            approved,
+            "by a person" if approved else "The current files and records need approval.",
         ),
     ]
     log = [item for item in read_log(ledger) if item["win"] == win.id]
-    return WinStatus(win, claims, gates, evidence, current, log)
+    return WinStatus(win, claims, gates, evidence, current, content, log)
 
 
-def disclosure_gate(win: Win, held: dict[str, str]) -> Gate:
+def disclosure_gate(win: Win, held: dict[str, str], slugs: set[str]) -> Gate:
     if win.disclosure.status not in TOLD:
         text = f"{win.disclosure.status}: {win.disclosure.note}".rstrip(": ")
         return Gate("disclosure", False, text)
-    slugs = {reference.partition("/")[0] for reference in win.claims}
     reasons = [f"{slug}: {held[slug]}" for slug in sorted(slugs & set(held))]
     return Gate("disclosure", not reasons, "; ".join(reasons) or win.disclosure.status)
 
@@ -257,7 +387,12 @@ def approve(ledger: Ledger, status: WinStatus) -> None:
         raise RuntimeError(f"{status.win.id} is not ready: {', '.join(missing)}")
     path = wins_dir(ledger) / "approvals" / f"{status.win.id}.json"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"digest": status.digest, "at": int(time.time())}) + "\n")
+    data = {
+        "digest": status.digest,
+        "content_digest": status.content_digest,
+        "at": int(time.time()),
+    }
+    path.write_text(json.dumps(data) + "\n")
 
 
 def note_published(ledger: Ledger, status: WinStatus) -> None:

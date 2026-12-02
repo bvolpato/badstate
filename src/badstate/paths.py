@@ -22,9 +22,9 @@ def data_dir() -> Path:
     return _base("XDG_DATA_HOME", ".local/share")
 
 
-def state_dir() -> Path:
+def state_dir(ledger_root: Path | None = None) -> Path:
     """The job queue and the event log of one ledger. Two ledgers can run at the same time."""
-    name = sha256(str(repo_root()).encode())[:16]
+    name = sha256(str(ledger_root.resolve() if ledger_root else repo_root()).encode())[:16]
     path = _base("XDG_STATE_HOME", ".local/state") / "ledgers" / name
     path.mkdir(parents=True, exist_ok=True)
     return path

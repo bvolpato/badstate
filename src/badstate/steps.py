@@ -17,8 +17,11 @@ from .ledger import Ledger, LedgerError, SystemDir
 from .records import Claim, Explanation
 from .snapshot import reference_errors
 from .status import CheckStatus, ClaimStatus, claim_status
+from .steering import parked
 
 FORMAL = ("models", "proofs", "harness", "smt")
+INITIAL_CLAIMS = 3
+MINE_BATCH = 8
 GUIDES = Path(__file__).with_name("guide")
 ENGINES = ("tlc", "python", "smt", "lean", "cargo")
 READER_REPLY = (
@@ -79,8 +82,8 @@ def first_line(error: Exception) -> str:
 def untold(explanation: Explanation, status: ClaimStatus) -> list[str]:
     """What a person who does not know the code still needs."""
     wanted = ["headline", "impact", "story", "limits"]
-    if status.verdict == "refuted":
-        wanted += ["severity", "fix"]
+    if status.finding:
+        wanted.append("fix")
     missing = [name for name in wanted if not getattr(explanation, name)]
     return [f"It has no {', '.join(missing)}."] if missing else []
 
@@ -88,7 +91,9 @@ def untold(explanation: Explanation, status: ClaimStatus) -> list[str]:
 class Planner:
     """The next step of one system. `skip` has keys of steps that gave no progress."""
 
-    def __init__(self, ledger: Ledger, slug: str, hosts: int, limit: int, skip: set[str]):
+    def __init__(self, ledger: Ledger, slug: str, hosts: int, limit: int | None, skip: set[str]):
+        if limit is not None and limit < 1:
+            raise ValueError("The number of claims must be positive.")
         self.ledger, self.slug, self.hosts = ledger, slug, hosts
         self.limit, self.skip = limit, skip
         self.system = SystemDir(ledger.root / "systems" / slug)
@@ -111,10 +116,11 @@ class Planner:
             return self.agent(
                 "cartographer", "no atlas", self.atlas_task(), [f"{self.base}/system.yaml"]
             )
-        if not claims:
-            return self.agent("miner", "no claims", self.mine_task(), [f"{self.base}/claims/"])
         open_steps = []
+        omitted = parked(self.ledger)
         for claim in claims.values():
+            if f"{self.slug}/{claim.id}" in omitted:
+                continue
             if not claim.dead and (step := self.of_claim(claim)):
                 if step.key not in self.skip and step.kind != "person":
                     return step
@@ -122,7 +128,11 @@ class Planner:
         for step in open_steps:
             if step.kind == "person":
                 return step
-        return open_steps[0] if open_steps else Step("done", self.slug, why="nothing is left")
+        if open_steps:
+            return open_steps[0]
+        if not claims or (self.limit and len(claims) < self.limit):
+            return self.mine()
+        return Step("done", self.slug, why="nothing is left")
 
     def of_claim(self, claim: Claim) -> Step | None:
         """The first thing that a claim still needs, and that can give progress."""
@@ -134,6 +144,14 @@ class Planner:
         if not claim.checks:
             yield self.model(claim, "no checks", self.model_task(claim))
             return
+        if not claim.why.strip():
+            yield self.model(
+                claim,
+                "no rationale",
+                "In `why`, name the caller, the expected behavior, and the source of that expectation. "
+                "If it is a hypothesis, label it as such. Do not invent a contract.",
+            )
+            return
         try:
             context = Context(self.system, BlobStore(), self.ledger.published)
             status = claim_status(context, claim)
@@ -141,7 +159,11 @@ class Planner:
             yield self.repair(claim.id, first_line(error))
             return
         before = [step for check in status.checks for step in self.of_check(status, check)]
-        # A reading is for files that are ready. A repair of one check can change another.
+        # A run includes all checks of the claim. Repair any known problems first.
+        repairs = [step for step in before if step.role == "modeler"]
+        if repairs:
+            yield from repairs
+            return
         yield from sorted(before, key=lambda step: step.role == "reader")
         if before:
             return
@@ -166,9 +188,37 @@ class Planner:
 
     def of_check(self, status: ClaimStatus, check: CheckStatus):
         claim, where = status.claim, f"check `{check.check.id}`"
+        if check.check.subject != check.subject:
+            yield self.model(
+                claim,
+                "wrong subject",
+                f"In {where}, declare `subject: {check.subject}`. Use a separate check for code.",
+            )
+            return
+        if not check.of_role("main"):
+            yield self.model(
+                claim, "no main run", f"In {where}, correct the matrix so it includes a main run."
+            )
+            return
+        if not check.check.bounds.strip() and check.check.engine != "lean":
+            yield self.model(
+                claim,
+                "no bounds",
+                f"In {where}, write the actual input domain or search limits in `bounds`.",
+            )
+            return
         refused = [cell for cell in check.cells if cell.refusal]
         if refused:
             yield self.repair(claim.id, f"{where}: {refused[0].refusal}")
+            return
+        if not check.opposing_control:
+            opposite = "refuted" if check.check.expect == "holds" else "holds"
+            yield self.model(
+                claim,
+                "no opposing control",
+                f"In {where}, add a control with `expect: {opposite}`. "
+                "Change one rule or condition and use the same test for both runs.",
+            )
             return
         if any(cell.verdict == "not-run" and not cell.refusal for cell in check.cells):
             yield Step("check", self.slug, claim.id, why="run the checks")
@@ -185,14 +235,11 @@ class Planner:
         if check.verdict == "conflict":
             yield Step("person", self.slug, claim.id, why="conflict", detail=check.conflict)
             return
-        if check.controls == "none":
-            yield self.model(claim, "no control", f"In {where}, add a control that must fail.")
-            return
         if check.controls == "vacuous":
             wrong = [
-                f"- {cell.cell.variant}: expected {cell.cell.expect}, found {cell.verdict}. {cell.best.outcome.summary}"
+                f"- {cell.cell.variant}: {cell.control_error} {cell.best.outcome.summary}"
                 for cell in check.of_role("control")
-                if cell.verdict != cell.cell.expect
+                if cell.control_error
             ]
             task = (
                 f"In {where}, a control does not have its known answer, so the check cannot see that fault, or "
@@ -203,7 +250,11 @@ class Planner:
         if not check.expected:
             yield self.surprise(status, check)
             return
-        if check.review is None or check.review_stale:
+        if (
+            check.review is None
+            or check.review_stale
+            or check.review.reader.strip().casefold() == check.review.author.strip().casefold()
+        ):
             yield self.agent(
                 "reader",
                 "compare the statement",
@@ -238,9 +289,12 @@ class Planner:
             "Compare the result with the code at the named lines, and then do exactly one of these.\n\n"
             "1. The model allows a step that the code cannot take. Correct the model, and keep the wrong variant as "
             "a control if it shows a rule that the code depends on.\n"
-            "2. The code has the fault. Set `expect: refuted` in this check, with a control that must hold. If this "
-            "check is about a model, also add a check with `subject: code` that reproduces it on the pinned source.\n"
-            "3. The claim is about something that the code does not do. Set `dead` with the reason.\n\n"
+            "2. The counterexample refutes the claim. Set `expect: refuted` with a control that must hold. "
+            "For a model, try a separate check on unmodified pinned code. If that is impossible, say why. "
+            "If the contract permits the result, explain why the hypothesis failed.\n"
+            "3. A previous counterexample disappeared. Replay the same input and check for skipped cases. "
+            "Keep the earlier evidence and identify the change before updating the expectation.\n"
+            "4. The claim duplicates another or requires an impossible state. Set `dead` with the reason.\n\n"
             f"{MODELER_LIMITS}\n\nThe result:\n\n"
         )
         return self.agent(
@@ -256,23 +310,39 @@ class Planner:
         return (
             f"Read the source in `{SOURCES}/{self.slug}`, starting with the leads below. Then complete "
             f"`{self.base}/system.yaml`: title, kind, summary, and atlas. Do not change `slug` and `source`. "
-            "Describe the part where an order of steps, a crash, or a wrong number can break a promise. You do not "
-            "need to describe everything. Use line numbers that you have seen."
+            "Identify several public operations and the promises callers depend on. "
+            "If the leads are empty, start with the documentation, tests, and entry points. "
+            "Use line numbers that you have seen."
         )
 
-    def mine_task(self) -> str:
+    def mine(self) -> Step:
+        """Allocate new IDs only. A miner cannot change an earlier claim."""
         taken = {
             claim_id.partition("-")[0]
             for slug, system in self.ledger.systems.items()
             if slug != self.slug
             for claim_id in system.claims
         }
-        first = prefix(self.slug, taken)
-        return (
-            f"Write at most {self.limit} claims into `{self.base}/claims/`, one file each, with the IDs {first}-001, "
-            f"{first}-002, and so on. Leave `checks: []`. Choose the claims that a checker can decide and whose failure "
-            "a user would see. Prefer a claim that the code relies on and no test covers. If you suspect that a claim "
-            "is false, it is a good claim. State each condition that the sentence needs."
+        claims = self.system.claims
+        first = prefix(self.slug, taken) + "-"
+        used = [key.removeprefix(first) for key in claims if key.startswith(first)]
+        start = max((int(key) for key in used if key.isdecimal()), default=0) + 1
+        count = min(MINE_BATCH, (self.limit or INITIAL_CLAIMS) - len(claims))
+        ids = [f"{first}{n:03}" for n in range(start, start + count)]
+        task = (
+            f"Write up to {count} distinct claims with these IDs in order: {', '.join(ids)}. "
+            "Leave `checks: []`. Within the requested focus, vary the operation and the failure mode. "
+            "Stop if no further promise has a credible test."
+        )
+        if claims:
+            task += "\n\nAvoid repeating these claims.\n" + "\n".join(
+                f"- {claim.id}: {claim.title}" for claim in claims.values()
+            )
+        return self.agent(
+            "miner",
+            f"look beyond {len(claims)} claims" if claims else "no claims",
+            task,
+            [f"{self.base}/claims/{key}.yaml" for key in ids],
         )
 
     def model_task(self, claim: Claim) -> str:
@@ -280,8 +350,8 @@ class Planner:
             f"Write the checks of {claim.id}: the files in `models/`, `proofs/`, `harness/`, or `smt/` of "
             f"`{self.base}`, and `checks` in `claims/{claim.id}.yaml`. If the claim is about an order of steps, make a "
             "TLA+ model, with `narrate` and `chart`. If the code can run here, also add a check with `subject: code` that "
-            "runs the pinned source, with `exhibits` for a person to look at. One good check is better than two weak ones. Each check needs a control that fails "
-            "because of exactly the rule that the claim depends on. State every bound and every assumption."
+            "runs the pinned source, with `exhibits` for a person to look at. "
+            "Give each check a control with the opposite expected answer. State the bounds and assumptions."
         )
 
     def repair(self, claim_id: str, error: str) -> Step:
@@ -307,7 +377,7 @@ class Planner:
         return Step("agent", self.slug, claim, role, why, task, check=check, writes=writes)
 
 
-def prompt(ledger: Ledger, step: Step, headless: bool) -> str:
+def prompt(ledger: Ledger, step: Step, headless: bool, focus: str = "") -> str:
     """Everything that an agent needs for one step."""
     system = SystemDir(ledger.root / "systems" / step.slug)
     role = (agents.ROLES / f"{step.role}.md").read_text().strip()
@@ -344,14 +414,12 @@ def prompt(ledger: Ledger, step: Step, headless: bool) -> str:
         parts.append("# Formats\n\n" + guide(*names).replace("\n# ", "\n## "))
     if step.role in ("cartographer", "miner"):
         leads = read_leads(system)
-        if leads.get("focus"):
-            parts.append(f"## The person wants to know\n\n{leads['focus']}")
-        text = (
-            (system.path / "leads.yaml").read_text()
-            if (system.path / "leads.yaml").exists()
-            else ""
-        )
-        parts.append(f"## Leads\n\n{text}")
+        saved = leads.pop("focus", "")
+        if focus or saved:
+            parts.append(f"## The person wants to know\n\n{focus or saved}")
+        if leads:
+            text = yaml.safe_dump(leads, sort_keys=False, allow_unicode=True, width=110)
+            parts.append(f"## Leads\n\n{text}")
     for name in context_files(system, step):
         path = system.path / name
         if path.is_file() and path.stat().st_size < 120_000:
@@ -367,7 +435,10 @@ def reader_guides(system: SystemDir, step: Step) -> tuple[str, ...]:
 def findings(system: SystemDir, step: Step) -> str:
     """One line per run, with the answer that it must have."""
     status = claim_status(Context(system, BlobStore()), system.claims[step.claim])
-    rows = []
+    rows = [
+        f"Read the outcome in each named file under `systems/{step.slug}/attempts/{step.claim}/`. "
+        "Use the recorded inputs, steps, and exhibits to compare the main run with the controls."
+    ]
     for check in status.checks:
         if step.check in ("", check.check.id):
             for cell in check.cells:
@@ -378,7 +449,7 @@ def findings(system: SystemDir, step: Step) -> str:
                     if best and best.outcome.trace
                     else ""
                 )
-                summary = best.outcome.summary if best else ""
+                summary = f"`{best.attempt_id}.json` {best.outcome.summary}" if best else ""
                 rows.append(
                     f"- {check.check.id}/{cell.cell.variant}: {cell.verdict}, expected {expect}. {summary}{steps}"
                 )

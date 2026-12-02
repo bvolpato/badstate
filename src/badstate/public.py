@@ -56,7 +56,9 @@ def public_wins(wins: list[dict[str, Any]], only: set[str]) -> list[dict[str, An
             "disclosure": {"status": win["disclosure"]["status"], "affects": "", "note": ""},
         }
         for win in wins
-        if win["state"] in TOLD and all(ref.partition("/")[0] in only for ref in win["claims"])
+        if win["state"] in TOLD
+        and all(gate["passed"] for gate in win["gates"])
+        and all(ref.partition("/")[0] in only for ref in win["claims"])
     ]
 
 
@@ -64,7 +66,11 @@ def public_index(index: dict[str, Any], only: set[str]) -> dict[str, Any]:
     return {
         **index,
         "generated": day_of(time.time()),
-        "systems": [item for item in index["systems"] if item["slug"] in only],
+        "systems": [
+            {**item, "claims": [{**claim, "assessment": None} for claim in item["claims"]]}
+            for item in index["systems"]
+            if item["slug"] in only
+        ],
         "next": [],
         "notes": [],
         "runs": public_runs(index["runs"], only),
@@ -74,6 +80,7 @@ def public_index(index: dict[str, Any], only: set[str]) -> dict[str, Any]:
 
 def public_claim(claim: dict[str, Any]) -> dict[str, Any]:
     """One claim page. The sandbox and the clock time of an attempt stay private."""
+    claim["assessment"] = None
     for check in claim["checks"]:
         for cell in check["cells"]:
             cell["attempts"] = [

@@ -1,17 +1,23 @@
 """A source that nobody prepared, from its pin to a verdict, with an agent that follows a script."""
 
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from badstate import drive as driver
-from badstate import intake, leads
+from badstate import intake, leads, runner
 from badstate.blobs import BlobStore
+from badstate.cli import app
 from badstate.engines import ENGINES, Context
-from badstate.engines.harness import mirror
+from badstate.engines.harness import mirror, reported
+from badstate.hosts import Host
 from badstate.ledger import Ledger, LedgerError, SystemDir
 from badstate.records import Check
 from badstate.status import claim_status
@@ -22,6 +28,8 @@ title: It counts
 statement: The counter counts.
 kind: invariant
 origin: implied
+why: Callers expect the count to increase by one.
+anchors: [{file: app.py, lines: "1-2"}]
 checks: []
 """
 CHECKS = """checks:
@@ -29,6 +37,7 @@ CHECKS = """checks:
     title: It runs
     engine: python
     subject: code
+    bounds: One call with input 1.
     config: {script: harness/run.py, slice: {files: {app.py: app.py}}}
     controls:
       - {id: broken, title: Broken, set: {slice: {patch: [{file: app.py, find: "n + 1", replace: "n + 2"}]}}}
@@ -164,6 +173,22 @@ def test_leads_are_code_and_not_tests():
         assert not leads.is_code(name)
 
 
+def test_shortlist_varies_questions_and_directories_before_repeating(places):
+    folder, _ = places
+    (folder / "app.py").unlink()
+    for name in ("cache", "format", "timer"):
+        (folder / name).mkdir()
+    for n in range(10):
+        (folder / "cache" / f"item{n}.go").write_text("var mu sync.Mutex\n" * 20)
+    (folder / "format" / "text.py").write_text("def encode(value): pass\n")
+    (folder / "timer" / "once.py").write_text("deadline = 0\n")
+    selected = leads.scan(folder, limit=3).files
+    assert selected[0].file == "cache/item0.go"
+    assert {Path(item.file).parent.name for item in selected} == {"cache", "format", "timer"}
+    assert len({item.question for item in selected}) == 3
+    assert selected == leads.scan(folder, limit=4).files[:3]
+
+
 class Script:
     """An agent that writes what each role should write."""
 
@@ -196,8 +221,11 @@ class Script:
         self.write(
             "harness/run.py",
             "import sys\nsys.path.insert(0, [a[9:] for a in sys.argv if a.startswith('--source=')][0])\n"
-            "import app\nv = 'holds' if app.up(1) == 2 else 'refuted'\n"
-            'print(\'BADSTATE {"verdict": "%s", "strength": "sampled", "summary": "ran"}\' % v)\n',
+            "import app, json\nactual = app.up(1)\n"
+            "row = dict(verdict='holds', strength='sampled', cases=1, summary='ran')\n"
+            "if actual != 2:\n"
+            "    row.update(verdict='refuted', counterexample=dict(input=1, expected=2, actual=actual))\n"
+            "print('BADSTATE', json.dumps(row))\n",
         )
         return self.write("claims/AP-001.yaml", CLAIM.replace("checks: []\n", CHECKS))
 
@@ -243,12 +271,17 @@ def driver_blobs():
 
 def run_here(system, claim, context, cell):
     """One attempt, with the verdict that the sliced source gives."""
-    from badstate.records import Attempt, Outcome
+    from badstate.records import Attempt
 
     spec = ENGINES["python"].job(context, cell.cell)
-    source = next(item for item in spec.inputs if item.path == "src/app.py")
-    good = b"n + 1" in context.blobs.get(source.sha256)
-    outcome = Outcome(verdict="holds" if good else "refuted", strength="sampled", summary="It ran.")
+    with TemporaryDirectory() as folder:
+        for item in spec.inputs:
+            path = Path(folder) / item.path
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(context.blobs.get(item.sha256))
+        argv = [part.replace("{job}", folder) for part in spec.steps[0].argv[1:]]
+        printed = subprocess.check_output([sys.executable, "-I", *argv], cwd=folder, text=True)
+    outcome = reported(json.loads(printed.removeprefix("BADSTATE ")))
     attempt = Attempt(
         attempt_id=f"a-{cell.cell.variant.replace(':', '-')}",
         job_id=spec.job_id,
@@ -272,10 +305,10 @@ def run_here(system, claim, context, cell):
     return system.write_attempt(attempt)
 
 
-def run(ledger, agent, calls=20):
+def run(ledger, agent, calls=20, claims=None):
     said = []
     report = driver.drive(
-        ledger, "app", {"local": None}, "claude", calls, say=said.append, call=agent
+        ledger, "app", {"local": None}, "claude", calls, limit=claims, say=said.append, call=agent
     )
     return report, said
 
@@ -293,6 +326,24 @@ def test_an_agent_takes_each_step_once(started):
     assert status.checks[0].review.verdict == "faithful"
 
 
+def test_more_attempts_from_one_host_cannot_repeat_the_confirmation_step_forever(started):
+    agent = Script(started)
+    run(started, agent)
+    runs = []
+
+    def say(line):
+        if line.startswith("check "):
+            runs.append(line)
+            assert len(runs) <= driver.TRIES
+
+    # The fake runner always writes results from the first host.
+    report = driver.drive(
+        started, "app", {"local": None, "other": None}, "claude", 0, say=say, call=agent
+    )
+    assert report.calls == 0 and "no progress" in report.stopped
+    assert len(runs) == driver.TRIES
+
+
 def test_an_explanation_without_a_story_goes_back(started):
     agent = Script(started)
     agent.explainer = lambda: agent.write(
@@ -304,8 +355,106 @@ def test_an_explanation_without_a_story_goes_back(started):
 
 
 def test_the_calls_are_a_limit(started):
+    assert run(started, Script(started), calls=-1)[0].calls == 0
     report, _ = run(started, Script(started), calls=2)
     assert report.calls == 2 and "modeler" in report.stopped
+
+
+def test_more_claims_extend_a_complete_ledger_without_replacing_prior_work(started):
+    agent = Script(started)
+    run(started, agent)
+    earlier = agent.base / "claims" / "AP-001.yaml"
+    before = earlier.read_bytes()
+    assert run(started, agent)[0].calls == 0
+
+    def miner():
+        agent.write("claims/AP-001.yaml", "changed")
+        agent.write("claims/AP-003.yaml", "over budget")
+        return agent.write("claims/AP-002.yaml", CLAIM.replace("AP-001", "AP-002"))
+
+    agent.miner = miner
+    report, _ = run(started, agent, calls=1, claims=2)
+    assert report.violations == ["systems/app/claims/AP-001.yaml", "systems/app/claims/AP-003.yaml"]
+    assert earlier.read_bytes() == before
+    assert set(Ledger(started).systems["app"].claims) == {"AP-001", "AP-002"}
+    assert "AP-002" in report.stopped
+
+
+def test_preview_can_redirect_discovery_without_changing_the_saved_question(places, monkeypatch):
+    folder, ledger = places
+    intake.start(str(folder), ledger, focus="Which integers work?")
+    monkeypatch.setenv("BADSTATE_LEDGER", str(ledger))
+    cli = CliRunner()
+    result = cli.invoke(app, ["drive", "app", "What about a zero?", "--show"])
+    assert result.exit_code == 0 and "What about a zero?" in result.output
+    assert "Which integers work?" not in result.output
+    assert "Which integers work?" in cli.invoke(app, ["drive", "app", "--show"]).output
+    assert cli.invoke(app, ["drive", "app", "--calls", "-1", "--show"]).exit_code == 2
+
+
+def test_folder_jobs_and_resumes_cannot_default_to_remote_workers(started, monkeypatch):
+    run(started, Script(started), calls=3)
+    remote = {"remote": Host("remote")}
+    monkeypatch.setenv("BADSTATE_LEDGER", str(started))
+    monkeypatch.setattr("badstate.hosts.load_hosts", lambda: remote)
+    monkeypatch.setattr("badstate.cli.load_hosts", lambda: remote)
+    monkeypatch.setattr(runner, "prepare", lambda *_: pytest.fail("unexpected worker"))
+    monkeypatch.setattr(runner, "run_queue", lambda *_: pytest.fail("unexpected worker"))
+    ledger = Ledger(started)
+    for chosen in (None, {}):
+        with pytest.raises(RuntimeError, match="No eligible worker"):
+            runner.run(ledger, [ledger.find("AP-001")], hosts=chosen, force=True)
+    for args in (["check", "AP-001", "--force"], ["resume", "run-earlier"]):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code != 0 and "No eligible worker" in str(result.exception)
+
+
+def test_a_miner_can_stop_without_inventing_claims(started):
+    agent = Script(started)
+    agent.miner = lambda: "No supported operation here.\nNO_MORE_CLAIMS"
+    report, _ = run(started, agent, claims=5)
+    assert agent.roles == ["cartographer", "miner"] and "incomplete" in report.stopped
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda c: c.pop("why"), "no rationale"),
+        (lambda c: c["checks"][0].pop("bounds"), "no bounds"),
+        (lambda c: c["checks"][0].update(matrix={"N": []}), "no main run"),
+        (
+            lambda c: c["checks"].append({**c["checks"][0], "id": "other", "bounds": ""}),
+            "no bounds",
+        ),
+        (lambda c: c["checks"][0]["controls"][0].update(expect="holds"), "no opposing control"),
+    ],
+)
+def test_planner_requests_meaningful_checks_before_running(started, change, why):
+    run(started, Script(started), calls=3)
+    path = started / "systems/app/claims/AP-001.yaml"
+    content = yaml.safe_load(path.read_text())
+    change(content)
+    path.write_text(yaml.safe_dump(content))
+    step = Planner(Ledger(started), "app", 1, None, set()).next()
+    assert (step.role, step.why) == ("modeler", why)
+
+
+def test_a_reader_cannot_approve_edits_that_were_reverted(started):
+    agent = Script(started)
+    agent.also = lambda role: agent.write("harness/run.py", "different") if role == "reader" else ""
+    report, _ = run(started, agent, calls=4)
+    assert report.violations and not Ledger(started).systems["app"].reviews
+
+
+def test_only_the_final_answer_counts_as_a_reading():
+    example = '{"verdict":"faithful", "notes":"example"}'
+    assert driver.reply_of(example + "\nNo verdict.") is None
+    assert driver.reply_of(example + '\n{"verdict":"partial", "notes":""}') is None
+    assert driver.reply_of("I would not report " + example) is None
+    assert (
+        driver.reply_of(example + '\n{"verdict":"partial", "notes":"Skipped."}')["verdict"]
+        == "partial"
+    )
 
 
 def test_a_reader_that_never_agrees_ends_with_the_person(started):

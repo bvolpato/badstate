@@ -22,6 +22,7 @@ checks:
   - id: z3
     title: Z3
     engine: smt
+    bounds: One Boolean.
     subject: {subject}
     expect: {expect}
     config: {{file: {id}.smt2, commit: "{note}", defines: {{SAFE: [Bool, "true"]}}}}
@@ -44,35 +45,57 @@ novelty: {{status: known, note: "Textbook."}}
 
 
 def add_claim(
-    ledger, slug, claim_id, verdict="holds", subject="model", hosts=("a", "b"), note="none"
+    ledger,
+    slug,
+    claim_id,
+    verdict="holds",
+    subject="model",
+    hosts=("a", "b"),
+    note="none",
+    *,
+    source=None,
+    template=CLAIM,
 ):
     base = ledger.root / "systems" / slug
     for folder in ("claims", "explain", "reviews"):
         (base / folder).mkdir(parents=True, exist_ok=True)
-    (base / "system.yaml").write_text(f"{{slug: {slug}, title: T, kind: toy, summary: S}}")
+    system = {"slug": slug, "title": "T", "kind": "toy", "summary": "S"}
+    if source:
+        system["source"] = source
+    (base / "system.yaml").write_text(json.dumps(system))
     other = {"holds": "refuted", "refuted": "holds"}[verdict]
-    text = CLAIM.format(id=claim_id, expect=verdict, other=other, subject=subject, note=note)
+    text = template.format(id=claim_id, expect=verdict, other=other, subject=subject, note=note)
+    if template == CLAIM and subject == "code":
+        text = (
+            text.replace("engine: smt", "engine: python")
+            .replace(f"file: {claim_id}.smt2", f"script: {claim_id}.py")
+            .replace("defines:", "constants:")
+        )
+        (base / f"{claim_id}.py").write_text("pass\n")
     (base / "claims" / f"{claim_id}.yaml").write_text(text)
     (base / f"{claim_id}.smt2").write_text("(assert (not SAFE))")
     (base / "unlisted-secret.txt").write_text("no claim names this file")
-    sentence = {"text": "It holds.", "refs": ["check:z3"]}
-    explanation = {"claim": claim_id, "author": "a", "summary": [sentence]}
-    (base / "explain" / f"{claim_id}.yaml").write_text(json.dumps(explanation))
     system = Ledger(ledger.root).systems[slug]
     claim = system.claims[claim_id]
+    check = claim.checks[0]
+    sentence = {"text": "It holds.", "refs": [f"check:{check.id}"]}
+    explanation = {"claim": claim_id, "author": "a", "summary": [sentence]}
+    (base / "explain" / f"{claim_id}.yaml").write_text(json.dumps(explanation))
     context = Context(system, BlobStore(ledger.root / "blobs"))
-    for cell in ENGINES["smt"].cells(claim.checks[0]):
+    engine = ENGINES[check.engine]
+    for cell in engine.cells(check):
+        answer = verdict if cell.role == "main" else other
         for host in hosts:
             system.write_attempt(
                 Attempt(
                     attempt_id=f"{claim_id.lower()}-{cell.role}-{host}",
-                    job_id=ENGINES["smt"].job(context, cell).job_id,
+                    job_id=engine.job(context, cell).job_id,
                     run_id="r",
                     claim=claim_id,
-                    check="z3",
+                    check=check.id,
                     variant=cell.variant,
                     role=cell.role,
-                    engine="smt",
+                    engine=engine.name,
                     host=host,
                     os="linux",
                     arch="x",
@@ -83,22 +106,24 @@ def add_claim(
                     wall_ms=1,
                     max_rss_mb=1,
                     outcome=Outcome(
-                        verdict=verdict if cell.role == "main" else other,
-                        strength="proved",
+                        verdict=answer,
+                        strength="sampled" if engine.name == "python" else "proved",
+                        stats={"cases": 1} if engine.name == "python" else {},
+                        counterexample={"x": 0} if answer == "refuted" else None,
                         summary="",
                     ),
                 )
             )
     review = {
         "claim": claim_id,
-        "check": "z3",
-        "digest": system.statement_digest(claim, claim.checks[0]),
+        "check": check.id,
+        "digest": system.statement_digest(claim, check),
         "author": "a",
         "reader": "b",
         "verdict": "faithful",
         "notes": "n",
     }
-    (base / "reviews" / f"{claim_id}-z3.yaml").write_text(json.dumps(review))
+    (base / "reviews" / f"{claim_id}-{check.id}.yaml").write_text(json.dumps(review))
 
 
 def add_win(ledger, win_id, claim, disclosure="none-needed"):
@@ -318,6 +343,7 @@ def test_a_result_that_changes_a_published_file_is_refused(ledger, results):
     wins.write_text(wins.read_text().replace("[one/A-002]", "[one/A-002, one/A-001]"))
     with pytest.raises(Refused, match="another result rests on"):
         told(ledger, results, "W-002")
+    assert check_results(results) == []
 
 
 @pytest.mark.parametrize("fault", ["edit", "remove", "stray", "record", "index"])
@@ -367,3 +393,101 @@ def test_the_times_of_a_published_run_start_at_zero(ledger, results):
     told(ledger, results, "W-001")
     copies = (results / "systems" / "one" / "attempts" / "A-001").glob("*.json")
     assert {json.loads(path.read_text())["started"] for path in copies} == {86_400 * 9}
+
+
+def link_to(ledger, reference):
+    path = ledger.root / "systems/one/explain/A-001.yaml"
+    data = json.loads(path.read_text())
+    data["limits"] = [{"text": "See the other check.", "refs": [f"claim:{reference}"]}]
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("part", ["explain", "claims", "reviews", "atlas", "outcome"])
+def test_approval_covers_the_contents_of_referenced_claims(ledger, results, part):
+    add_claim(ledger, "two", "B-001")
+    link_to(ledger, "two/B-001")
+    pin(ledger)
+    approve(ledger)
+    fresh, found, statuses = load(ledger)
+    base = ledger.root / "systems/two"
+    if part == "outcome":
+        path = next((base / "attempts/B-001").glob("*.json"))
+        data = json.loads(path.read_text())
+        data["outcome"]["summary"] = "Changed result text."
+        path.write_text(json.dumps(data))
+    else:
+        path = base / "system.yaml" if part == "atlas" else next((base / part).glob("*.yaml"))
+        path.write_text(path.read_text() + "\n# Later edit.\n")
+    after = load(ledger)[2]["W-001"]
+    assert after.digest == statuses["W-001"].digest
+    assert after.state == "ready"
+    # Passing the old in-memory approval must not bypass the check.
+    with pytest.raises(Refused, match="approved"):
+        publish(fresh, statuses, found, results, preview=False)
+    assert not (results / "systems").exists()
+
+
+def test_a_published_win_cannot_copy_a_newly_embargoed_dependency(ledger, results):
+    add_claim(ledger, "two", "B-001")
+    link_to(ledger, "two/B-001")
+    pin(ledger)
+    approve(ledger)
+    win_ledger.note_published(ledger, load(ledger)[2]["W-001"])
+    add_claim(ledger, "two", "B-002", verdict="refuted", subject="code")
+    # The main result remains sensitive even after the control records disappear.
+    for path in (ledger.root / "systems/two/attempts/B-002").glob("*-control-*"):
+        path.unlink()
+    fresh, found, statuses = load(ledger)
+    assert not found["two"]["B-002"].finding
+    assert statuses["W-001"].state == "published"
+    with pytest.raises(Refused, match="disclosure"):
+        publish(fresh, statuses, found, results, preview=False)
+    assert not (results / "systems").exists()
+
+
+def test_dependency_must_pass_its_own_checks(ledger):
+    add_claim(ledger, "two", "B-001", hosts=("a",))
+    link_to(ledger, "two/B-001")
+    pin(ledger)
+    with pytest.raises(RuntimeError, match="hosts"):
+        approve(ledger)
+
+
+def test_missing_canonical_review_blocks_approval(ledger):
+    reviews = ledger.root / "systems/one/reviews"
+    (reviews / "A-001-z3.yaml").rename(reviews / "other.yaml")
+    pin(ledger)
+    with pytest.raises(RuntimeError, match="reader"):
+        approve(ledger)
+
+
+def test_legacy_publication_needs_approval_for_a_new_target(ledger, results):
+    pin(ledger)
+    approve(ledger)
+    status = load(ledger)[2]["W-001"]
+    win_ledger.note_published(ledger, status)
+    approval = ledger.root / "wins/approvals/W-001.json"
+    approval.write_text(json.dumps({"digest": status.digest, "at": 0}))
+    fresh, found, statuses = load(ledger)
+    assert statuses["W-001"].state == "published"
+    with pytest.raises(Refused, match="approved"):
+        publish(fresh, statuses, found, results, preview=False)
+    assert not (results / "systems").exists()
+    approve(ledger)
+    fresh, found, statuses = load(ledger)
+    publish(fresh, statuses, found, results, preview=False)
+    assert check_results(results) == []
+
+
+def test_stale_code_refutation_does_not_lift_an_embargo(ledger):
+    add_claim(ledger, "one", "A-009", verdict="refuted", subject="code")
+    base = ledger.root / "systems/one"
+    claim = base / "claims/A-009.yaml"
+    claim.write_text(claim.read_text().replace("expect: refuted", "expect: holds"))
+    (base / "A-009.py").write_text("# New check.\npass\n")
+    pin(ledger)
+    _, found, statuses = load(ledger)
+    assert not found["one"]["A-009"].finding
+    assert statuses["W-001"].state == "held"
+    with pytest.raises(RuntimeError, match="disclosure"):
+        approve(ledger)

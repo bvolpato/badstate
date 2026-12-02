@@ -11,6 +11,25 @@ from ..protocol import JobSpec, Limits, Result, Step
 from ..records import Outcome
 from .base import Cell, Context, Engine, unfinished
 
+NO_MODEL = re.compile(r'\(error "line \d+ column \d+: model is not available"\)')
+# get-value returns a list of pairs. Only accept scalar values we can display faithfully.
+VALUE = re.compile(
+    r"\s*\(([\w.-]+)\s+(#x[0-9a-f]+|#b[01]+|true|false|\d+(?:\.\d+)?|\(- \d+(?:\.\d+)?\))\)"
+)
+
+
+def model_values(text: str, names: list[str]) -> dict[str, str]:
+    if not text.startswith("(") or not text.endswith(")"):
+        return {}
+    pairs, offset, values = text[1:-1].strip(), 0, {}
+    for name in names:
+        match = VALUE.match(pairs, offset)
+        if not match or match[1] != name or name in values:
+            return {}
+        values[name] = readable(match[2])
+        offset = match.end()
+    return values if offset == len(pairs) else {}
+
 
 class SmtEngine(Engine):
     name = "smt"
@@ -46,25 +65,36 @@ class SmtEngine(Engine):
         if early:
             return early
         text = context.read(result, "step0.stdout").strip()
+        errors = context.read(result, "step0.stderr").strip()
         first, _, rest = text.partition("\n")
-        if first == "unsat":
+        code, names = result.steps[0].exit, cell.config.get("show", [])
+        clean = code == 0 and not errors
+        no_model = names and code == 1 and not errors and NO_MODEL.fullmatch(rest)
+        if first == "unsat" and ((clean and not rest) or no_model):
             return Outcome(
                 verdict="holds",
                 strength="proved",
                 summary="Z3 proved that no counterexample exists.",
             )
-        if first == "sat":
-            values = {
-                name: readable(value)
-                for name, value in re.findall(r"\(([\w.]+)\s+(#x[0-9a-f]+|#b[01]+|[^()]+)\)", rest)
-            }
+        if first == "sat" and clean:
+            values = model_values(rest, names)
+            if not values:
+                return Outcome(
+                    verdict="inconclusive",
+                    summary="Z3 reported sat without a readable witness. List scalar names in show.",
+                    detail=rest[-2000:],
+                )
             return Outcome(
                 verdict="refuted",
                 strength="proved",
                 summary="Z3 found a counterexample.",
                 counterexample=values,
             )
-        return Outcome(verdict="inconclusive", summary="Z3 gave no answer.", detail=text[-2000:])
+        return Outcome(
+            verdict="inconclusive",
+            summary="Z3 gave no clear answer.",
+            detail=(text + errors)[-2000:],
+        )
 
 
 def readable(value: str) -> str:

@@ -17,7 +17,7 @@ from . import agents
 from .blobs import BlobStore
 from .controller import Controller
 from .engines import ENGINES, Cell, Context
-from .hosts import load_hosts
+from .hosts import run_hosts
 from .ledger import SystemDir
 from .protocol import Result
 from .queue import Queue
@@ -102,6 +102,7 @@ def check_candidates(
     system: SystemDir, check: Check, item: dict, candidates: list[Candidate], log=print
 ) -> None:
     """Run every candidate as a job. Each candidate sees the specification and nothing else."""
+    hosts = run_hosts(None, local_only=system.system.source.type == "folder")
     blobs, queue, engine = BlobStore(), Queue(), ENGINES["lean"]
     run_id = time.strftime("prove-%Y%m%d-%H%M%S")
     cell = Cell(check, f"obligation:{item['id']}", "obligation", check.config, {"item": item})
@@ -125,7 +126,7 @@ def check_candidates(
             by_job[spec.job_id] = (candidate, context)
             queue.enqueue(run_id, spec, f"prove {item['id']} {candidate.name}")
         if by_job:
-            Controller(load_hosts(), queue, blobs, log).run(run_id)
+            Controller(hosts, queue, blobs, log).run(run_id)
         for row in queue.results(run_id):
             if row["state"] == "recorded":
                 candidate, context = by_job[row["job_id"]]

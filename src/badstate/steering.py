@@ -1,4 +1,4 @@
-"""Notes from the person who steers. They change what `badstate next` shows, and never a verdict."""
+"""Steering changes which claims get attention. It never changes a verdict."""
 
 import json
 import time
@@ -18,13 +18,22 @@ def read_notes(ledger: Ledger) -> list[dict[str, Any]]:
     path = notes_path(ledger)
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    notes = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for note in notes:
+        if "/" not in note["ref"]:
+            try:
+                system, claim = ledger.find(note["ref"])
+            except KeyError:
+                continue
+            note["ref"] = f"{system.slug}/{claim.id}"
+    return notes
 
 
 def add_note(ledger: Ledger, ref: str, action: str, text: str = "") -> dict[str, Any]:
     if action not in ACTIONS:
         raise ValueError(f"not an action: {action!r}")
-    ledger.find(ref)
+    system, claim = ledger.find(ref)
+    ref = f"{system.slug}/{claim.id}"
     note = {"at": int(time.time()), "ref": ref, "action": action, "text": text.strip()[:2000]}
     with open(notes_path(ledger), "a") as out:
         out.write(json.dumps(note, ensure_ascii=False) + "\n")
@@ -40,3 +49,9 @@ def standing(notes: list[dict[str, Any]]) -> dict[str, str]:
         elif note["action"] == "clear":
             found.pop(note["ref"], None)
     return found
+
+
+def parked(ledger: Ledger) -> set[str]:
+    if ledger.published:
+        return set()
+    return {ref for ref, action in standing(read_notes(ledger)).items() if action == "park"}

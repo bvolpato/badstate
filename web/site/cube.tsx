@@ -32,7 +32,8 @@ export function Cube({ lab, code, claim }: { lab: Lab; code: string; claim: stri
   const [chosen, setChosen] = useState<LabPoint>(minimal[0]);
   const [hover, setHover] = useState<LabPoint | null>(null);
   const shown = hover ?? chosen;
-  const good = verdictOf(shown) === "holds";
+  const verdict = verdictOf(shown);
+  const good = verdict === "holds";
   const missing = axes.filter((axis) => minimal[0].point[axis] === strong(axis) && shown.point[axis] !== strong(axis));
   const spare = axes.filter((axis) => minimal[0].point[axis] !== strong(axis) && shown.point[axis] === strong(axis));
   const flip = (axis: string) => {
@@ -42,7 +43,7 @@ export function Cube({ lab, code, claim }: { lab: Lab; code: string; claim: stri
   };
   return (
     <div className="cube">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${lab.points.length} choices. ${safe.length} of them are safe.`} onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${lab.points.length} choices. ${safe.length} pass both checks.`} onMouseLeave={() => setHover(null)}>
         {links.map(([a, b], i) => {
           const p = spots.get(a)!, q = spots.get(b)!;
           const both = safe.includes(a) && safe.includes(b), near = a === shown || b === shown;
@@ -68,9 +69,10 @@ export function Cube({ lab, code, claim }: { lab: Lab; code: string; claim: stri
             aria-label={`${axis}: ${value}. Change it.`}>{value}</button>;
         })}</code></pre>
         <div className={`verdict ${good ? "good" : ""}`} aria-live="polite">
-          <p><b>{good ? (spare.length ? "Safe, and stronger than needed." : "Safe, and the weakest choice that is.") : "A data race."}</b>{" "}
-            {good ? "The model and the Rust code agree." : "TLC and Loom both find it."}</p>
-          {missing.map((axis) => <p key={axis}>{WHY[axis]}</p>)}
+          {good ? <p><b>No race within the bounds.</b> {spare.length === 0 && "This is the weakest passing choice in the table."}</p>
+            : verdict === "refuted" ? <p><b>TLC and Loom both report a race.</b></p>
+            : <p><b>No joint verdict.</b> Check the individual runs.</p>}
+          {verdict === "refuted" && missing.map((axis) => <p key={axis}>{WHY[axis]}</p>)}
           {good && spare.length > 0 && <p>{spare.map((axis) => axis.replaceAll("_", " ")).join(" and ")} could be Relaxed.</p>}
         </div>
         <p className="note">Click an ordering to change it. <a href={claim}>Open the claim.</a></p>

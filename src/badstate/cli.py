@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from . import agents, charts, intake, server, snapshot, steps
+from . import agents, assessment, charts, intake, server, snapshot, steps
 from . import compare as comparison
 from . import drive as driver
 from . import fixes as fix_ledger
@@ -30,13 +30,13 @@ from .paths import bundled_examples, checkout, repo_root, use_ledger
 from .privacy import audit, scan
 from .published import verdict_problems
 from .queue import Queue
-from .records import Review
+from .records import AssessmentKind, Review
 from .runner import ALL, MAIN, code_digests
 from .runner import resume as resume_work
 from .runner import run as run_work
 from .shelf import find_roots
 from .status import CheckStatus, next_actions, system_status
-from .steering import add_note, read_notes, standing
+from .steering import add_note, parked, read_notes, standing
 
 # Checkers that can contradict a verdict. See `Engine.others`.
 OTHERS = ("everystate",)
@@ -60,31 +60,63 @@ def open_ledger() -> Ledger:
 
 
 def select(ledger: Ledger, references: list[str]):
-    """Resolve claim IDs, `slug/claim`, or a system slug. No reference means every claim."""
+    """Bulk selections omit parked claims. An explicit claim ID still selects that claim."""
+    omitted = parked(ledger)
     if not references:
         references = list(ledger.systems)
     targets = []
     for reference in references:
         if reference in ledger.systems:
             system = ledger.systems[reference]
-            targets += [(system, claim) for claim in system.claims.values()]
+            targets += [
+                (system, claim)
+                for claim in system.claims.values()
+                if f"{reference}/{claim.id}" not in omitted
+            ]
         else:
             targets.append(ledger.find(reference))
     return [(system, claim) for system, claim in targets if not claim.dead]
 
 
 @app.command()
-def status(references: Annotated[list[str] | None, typer.Argument()] = None):
+def status(
+    references: Annotated[list[str] | None, typer.Argument()] = None,
+    strict: Annotated[
+        bool, typer.Option("--strict", help="Exit 1 for incomplete evidence or a stale assessment.")
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print claim summaries as JSON.")] = False,
+):
     """Show claims, verdicts, and the evidence behind them."""
     ledger = open_ledger()
     chosen = {(system.slug, claim.id) for system, claim in select(ledger, references or [])}
     table = Table(box=None, pad_edge=False)
-    for column in ("claim", "verdict", "evidence", "hosts", "controls", "readers", "title"):
+    for column in (
+        "claim",
+        "verdict",
+        "evidence",
+        "hosts",
+        "controls",
+        "readers",
+        "assessment",
+        "title",
+    ):
         table.add_column(column)
+    rows, problems = [], []
     blobs = BlobStore()
     for slug, system in ledger.systems.items():
+        if not any(name == slug for name, _ in chosen):
+            continue
         for claim_id, item in system_status(Context(system, blobs, ledger.published)).items():
             if (slug, claim_id) not in chosen:
+                continue
+            row = snapshot.claim_summary(slug, item)
+            rows.append(row)
+            opinion = row["assessment"]
+            stale = opinion and opinion["stale"]
+            problems += [f"{slug}/{claim_id} {gap}" for gap in row["gaps"]]
+            if stale:
+                problems.append(f"{slug}/{claim_id} assessment is stale.")
+            if as_json:
                 continue
             evidence = ", ".join(
                 f"{check.check.id}: {check.strength or check.verdict} ({check.subject})"
@@ -102,9 +134,38 @@ def status(references: Annotated[list[str] | None, typer.Argument()] = None):
                 hosts,
                 controls,
                 readers,
+                "stale" if stale else (opinion["kind"] if opinion else ""),
                 item.claim.title,
             )
-    console.print(table)
+    if as_json:
+        typer.echo(json.dumps(rows, ensure_ascii=False))
+    else:
+        console.print(table)
+        if not references and (excluded := parked(ledger)):
+            console.print(f"Parked claims excluded: {len(excluded)}.")
+        if strict:
+            for problem in problems or ([] if rows else ["No active claims."]):
+                console.print(problem, markup=False)
+    if strict and (not rows or problems):
+        raise typer.Exit(1)
+
+
+@app.command()
+def assess(
+    reference: str,
+    kind: Annotated[
+        AssessmentKind, typer.Option(help="What does the evidence mean for the contract?")
+    ],
+    reason: Annotated[str, typer.Option(help="Name the promise, observed behavior and limits.")],
+):
+    """Record a private judgment. The checker verdict and publication approvals stay unchanged."""
+    ledger = open_ledger()
+    if ledger.published:
+        raise typer.BadParameter("Record assessments in a private ledger.")
+    system, claim = ledger.find(reference)
+    item = system_status(Context(system, BlobStore()))[claim.id]
+    assessment.save(item, kind, reason)
+    console.print(f"{system.slug}/{claim.id}: {kind}", markup=False)
 
 
 def pick_hosts(names: str, systems: list) -> dict[str, Host]:
@@ -138,7 +199,9 @@ def show_attempt(system, attempt, full: bool = False) -> None:
     if attempt.outcome.verdict == "inconclusive":
         console.print(attempt.outcome.detail[-600:], highlight=False, markup=False)
     if full:
-        shown = attempt.outcome.model_dump(mode="json", include={"trace", "exhibits"})
+        shown = attempt.outcome.model_dump(
+            mode="json", include={"counterexample", "trace", "exhibits"}, exclude_none=True
+        )
         console.print_json(data=shown)
 
 
@@ -146,7 +209,7 @@ def show_attempt(system, attempt, full: bool = False) -> None:
 def check(
     references: Annotated[list[str] | None, typer.Argument()] = None,
     hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
-    confirm: Annotated[int, typer.Option(help="Run each job on this many hosts.")] = 1,
+    confirm: Annotated[int, typer.Option(min=1, help="Run each job on this many hosts.")] = 1,
     force: Annotated[bool, typer.Option(help="Run again even if the ledger has a result.")] = False,
     backend: Annotated[
         str, typer.Option(help="main, all, or another checker: everystate (experimental).")
@@ -161,6 +224,8 @@ def check(
     if backend not in (MAIN, ALL, *OTHERS):
         raise typer.BadParameter(f"no checker has the name {backend!r}")
     ledger = open_ledger()
+    if ledger.published and not trial:
+        raise typer.BadParameter("Use --try to rerun checks without editing this published ledger.")
     targets = select(ledger, references or [])
     chosen = pick_hosts(hosts, [system for system, _ in targets])
     shown = {"text": ""}
@@ -176,7 +241,7 @@ def check(
         targets,
         hosts=chosen,
         confirm=confirm,
-        force=force,
+        force=force or trial,
         log=lambda line: console.print(f"[dim]{line}[/]", highlight=False),
         on_progress=progress,
         on_attempt=partial(show_attempt, full=show),
@@ -190,7 +255,31 @@ def check(
         f"{report.run_id}: {len(report.written)} attempts {'tried' if trial else 'written'}, {report.reused} reused, "
         f"{report.counts['open'] + report.counts['exhausted']} unfinished"
     )
-    if report.counts["open"] + report.counts["exhausted"]:
+    if not report.written and not report.reused and not report.refused:
+        console.print("No matching jobs.")
+        raise typer.Exit(1)
+    if (
+        report.refused
+        or report.counts["open"]
+        or report.counts["exhausted"]
+        or any(item.outcome.verdict == "inconclusive" for _, item in report.written)
+    ):
+        raise typer.Exit(1)
+
+
+@app.command()
+def recheck(references: Annotated[list[str] | None, typer.Argument()] = None):
+    """Compare ledger records with saved local worker output. This starts no jobs."""
+    from .recheck import verify
+
+    ledger = open_ledger()
+    if ledger.published:
+        raise typer.BadParameter("Published results omit worker identities. Use badstate verify .")
+    count, problems = verify(ledger, select(ledger, references or []))
+    for problem in problems:
+        console.print(problem, markup=False)
+    console.print(f"{count} records examined, {len(problems)} problems.")
+    if not count or problems:
         raise typer.Exit(1)
 
 
@@ -246,7 +335,7 @@ def chart(
 
 @app.command("resume")
 def resume_command(run_id: Annotated[str, typer.Argument()] = "", hosts: str = ""):
-    """Finish a run whose controller stopped. Without an argument, the last unfinished run."""
+    """Resume the last unfinished run or a named run. Use --hosts to allow remote workers."""
     queue = Queue()
     if not run_id:
         unfinished = [
@@ -258,11 +347,11 @@ def resume_command(run_id: Annotated[str, typer.Argument()] = "", hosts: str = "
             console.print("no unfinished run")
             return
         run_id = unfinished[0]
-    chosen = load_hosts()
-    if hosts:
-        chosen = {alias: chosen[alias] for alias in hosts.split(",")}
+    chosen = pick_hosts(hosts, []) if hosts else None
     counts, written = resume_work(open_ledger(), run_id, chosen, log=console.print)
     console.print(f"{run_id}: {counts['done']}/{counts['jobs']} done, {written} attempts written")
+    if not counts["jobs"] or counts["open"] or counts["exhausted"]:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -294,12 +383,22 @@ def hosts():
 def prune(apply: Annotated[bool, typer.Option(help="Delete. Without it, only list.")] = False):
     """Delete attempts that no longer match the current files, and repeated failures."""
     ledger, blobs, count = open_ledger(), BlobStore(), 0
+    if ledger.published and apply:
+        raise typer.BadParameter("Published records are immutable.")
+    omitted = parked(ledger)
     for system in ledger.systems.values():
         for status_item in system_status(Context(system, blobs, ledger.published)).values():
+            if f"{system.slug}/{status_item.claim.id}" in omitted:
+                continue
             keep = set()
             for check_item in status_item.checks:
                 for cell in check_item.cells:
                     for attempts in (cell.attempts, *cell.opinions.values()):
+                        if cell.verdict == "conflict" or (
+                            cell.cell.role == "control" and cell.control_error
+                        ):
+                            keep.update(item.attempt_id for item in attempts)
+                            continue
                         good = [item for item in attempts if item.outcome.verdict != "inconclusive"]
                         newest = {item.host: item for item in good or attempts[-1:]}
                         keep |= {item.attempt_id for item in newest.values()}
@@ -465,7 +564,10 @@ def show_summary(root: Path, slug: str) -> None:
 @app.command()
 def step(
     slug: Annotated[str, typer.Argument(help="A system. Without it, the only one.")] = "",
-    claims: Annotated[int, typer.Option(help="How many claims to write at the start.")] = 3,
+    claims: Annotated[
+        int | None,
+        typer.Option(min=1, help="Total claims to aim for. By default, start with up to three."),
+    ] = None,
 ):
     """Print the next step for a source, and everything that an agent needs to do it."""
     ledger = open_ledger()
@@ -492,17 +594,26 @@ def drive(
         str, typer.Argument(help="A system of this ledger, an address, or a folder.")
     ],
     question: Annotated[str, typer.Argument(help="What you want to know, in your words.")] = "",
+    focus: Annotated[str, typer.Option(help="An alternative to the question argument.")] = "",
     agent: Annotated[
         str, typer.Option(help="claude or codex. Each call costs money, so nothing is the default.")
     ] = "",
-    calls: Annotated[int, typer.Option(help="Stop after this many calls of the agent.")] = 20,
-    claims: Annotated[int, typer.Option(help="How many claims to write at the start.")] = 3,
+    calls: Annotated[
+        int, typer.Option(min=0, help="Stop after this many calls of the agent.")
+    ] = 20,
+    claims: Annotated[
+        int | None,
+        typer.Option(min=1, help="Total claims to aim for. By default, start with up to three."),
+    ] = None,
     model: Annotated[str, typer.Option(help="A model of the agent.")] = "",
     hosts: Annotated[str, typer.Option(help="Host aliases, separated by commas.")] = "",
     ledger: Annotated[Path | None, typer.Option(help="Where the ledger is, or becomes.")] = None,
     show: Annotated[bool, typer.Option(help="Print the next prompt, and call nothing.")] = False,
 ):
     """Let a coding agent take each step, from an empty atlas to verdicts."""
+    if focus and question:
+        raise typer.BadParameter("Use either a question or --focus.")
+    question = question or focus
     root = ledger.expanduser().resolve() if ledger else repo_root()
     if root != bundled_examples() and (root / "systems" / target / "system.yaml").exists():
         slug = target
@@ -517,11 +628,15 @@ def drive(
         following = steps.Planner(opened, slug, len(chosen), claims, set()).next()
         console.print(f"{following.kind} {following.role} {following.ref}: {following.why}")
         if following.kind == "agent":
-            print(steps.prompt(opened, following, headless=True))
+            print(steps.prompt(opened, following, headless=True, focus=question))
         return
     if agent not in driver.PRESETS:
         names = ", ".join(driver.PRESETS)
         raise RuntimeError(f"a call costs money, so name the agent with --agent: {names}")
+    if not chosen:
+        raise RuntimeError(
+            "No eligible worker. Enable a local worker or select --hosts explicitly."
+        )
     report = driver.drive(
         root,
         slug,
@@ -530,6 +645,7 @@ def drive(
         calls,
         claims,
         model,
+        focus=question,
         say=lambda line: console.print(line, highlight=False, markup=False),
     )
     console.print(f"\n{report.calls} calls. {report.stopped}", highlight=False, markup=False)
@@ -615,7 +731,11 @@ def review(
     author: Annotated[str, typer.Option(help="Who wrote the statement.")] = "the builder",
 ):
     """Record that a reader compared a formal statement with its plain sentence."""
-    if reader == author:
+    if (
+        not reader.strip()
+        or not author.strip()
+        or reader.strip().casefold() == author.strip().casefold()
+    ):
         raise typer.BadParameter("the reader must not be the author")
     system, claim = open_ledger().find(reference)
     check_item = next(item for item in claim.checks if item.id == check_id)
@@ -796,6 +916,12 @@ def lint():
                     for error in snapshot.reference_errors(explanation, item, found)
                 ]
             for check_item in item.checks:
+                if not check_item.of_role("main"):
+                    errors.append(f"{where} {check_item.check.id}: no main case")
+                if check_item.check.subject == "code" and check_item.subject != "code":
+                    errors.append(
+                        f"{where} {check_item.check.id}: this checker needs a model subject"
+                    )
                 events = check_item.check.config.get("events")
                 if events:
                     _, code = read_log(item.system.file(events).read_text())
@@ -814,6 +940,9 @@ def lint():
         for claim_id in ledger.systems[slug].explanations:
             if claim_id not in claims:
                 errors.append(f"{slug}: explanation of {claim_id}, which does not exist")
+        for claim_id in ledger.systems[slug].assessments:
+            if claim_id not in claims:
+                errors.append(f"{slug}: assessment of {claim_id}, which does not exist")
     for error in errors:
         console.print(f"[red]{error}[/]", highlight=False)
     console.print(f"{len(errors)} problems")

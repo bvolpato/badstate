@@ -22,6 +22,7 @@ SUCCESS, STATS, DEPTH = "2193", "2199", "2194"
 INVARIANT, INITIAL_INVARIANT, DEADLOCK, TEMPORAL = "2110", "2107", "2114", "2116"
 ACTION_PROPERTY = "2112"
 STATE, STUTTERING, BACK_TO_STATE = "2217", "2218", "2122"
+VIOLATIONS = {DEADLOCK: 11, INVARIANT: 12, INITIAL_INVARIANT: 12, ACTION_PROPERTY: 13, TEMPORAL: 13}
 HEAP_MB = 1024
 
 
@@ -91,12 +92,14 @@ def build_trace(messages: list[tuple[str, str]], templates: dict[str, str]) -> T
         head, _, rest = body.partition("\n")
         match = re.match(r"(\d+): <(.*?)(?: line .*)?>", head)
         if not match:
-            continue
+            return None
         index, label = int(match.group(1)), match.group(2).strip()
         state = parse_state(rest)
-        act = state.pop("act", None)
-        state.pop("step", None)
-        act = act if isinstance(act, dict) else {}
+        if not state or index != len(steps) + 1:
+            return None
+        act = state.pop("act") if isinstance(state.get("act"), dict) else {}
+        if act:
+            state.pop("step", None)
         initial = label.startswith("Initial")
         name = "Init" if initial else str(act.get("name", label))
         actor = "" if initial else str(act.get("actor", ""))
@@ -185,37 +188,62 @@ class TlcEngine(Engine):
         # Both checkers write the same messages.
         checker = "everystate" if "everystate" in result.tools else "TLC"
         text = context.read(result, "step0.stdout")
-        messages = [(code, body) for code, _, body in MESSAGE.findall(text)]
+        invariants = cell.config.get("invariants", [])
+        properties = cell.config.get("properties", [])
+        deadlock = self.name == "trace" or cell.config.get("deadlock")
+        if not (invariants or properties or deadlock):
+            return Outcome(verdict="inconclusive", summary="The model has no property to check.")
+        if "... truncated by badstate ..." in text:
+            return Outcome(
+                verdict="inconclusive", summary=f"The output of {checker} was cut short."
+            )
+        parsed = MESSAGE.findall(text)
+        messages = [(code, body) for code, _, body in parsed]
         bodies = dict(messages)
         stats: dict[str, Any] = {}
-        # The last report holds the totals. Earlier reports show progress.
-        totals = re.findall(r"(\d+) states generated, (\d+) distinct states found", text)
+        # Only the final report has the totals. Progress reports are not evidence of completion.
+        totals = re.fullmatch(
+            r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.",
+            bodies.get(STATS, "").strip(),
+        )
         if totals:
-            stats = {"states": int(totals[-1][0]), "distinct": int(totals[-1][1])}
-        depth = re.search(r"depth of the complete state graph search is (\d+)", text)
+            stats = {"states": int(totals[1]), "distinct": int(totals[2])}
+        depth = re.search(
+            r"depth of the complete state graph search is (\d+)", bodies.get(DEPTH, "")
+        )
         if depth:
             stats["depth"] = int(depth.group(1))
-        violated = ""
-        for code in (INVARIANT, INITIAL_INVARIANT, ACTION_PROPERTY):
-            if code in bodies:
-                found = re.search(r"(?:Invariant|property) (\S+) is", bodies[code])
-                violated = found.group(1) if found else "an invariant"
-        if DEADLOCK in bodies:
-            violated = "Deadlock"
-        if TEMPORAL in bodies:
-            violated = "Liveness"
-        if violated:
+        failures = [code for code, _ in messages if code in VIOLATIONS]
+        exit_code = result.steps[0].exit
+        if len(failures) == 1 and SUCCESS not in bodies:
+            code = failures[0]
+            violated = ""
+            if code == DEADLOCK and deadlock:
+                violated = "Deadlock"
+            elif code == TEMPORAL and properties:
+                violated = "Liveness"
+            elif code in (INVARIANT, INITIAL_INVARIANT, ACTION_PROPERTY):
+                found = re.search(r"(?:Invariant|property) (\S+) is violated", bodies[code])
+                if found and found[1] in [*invariants, *properties]:
+                    violated = found[1]
+            if code == INITIAL_INVARIANT:
+                state = bodies[code].partition("\n")[2]
+                messages = [(STATE, "1: <Initial predicate>\n" + state)]
             trace = build_trace(messages, cell.check.narrate)
-            if trace:
+            if (
+                violated
+                and trace
+                and exit_code == VIOLATIONS[code]
+                and (code != TEMPORAL or 1 <= (trace.loop_to or 0) <= len(trace.steps))
+            ):
                 trace.violated = violated
-            count = f" after {len(trace.steps) - 1} steps" if trace else ""
-            return Outcome(
-                verdict="refuted",
-                strength="bounded",
-                summary=f"{checker} reached a state that breaks {violated}{count}.",
-                stats=stats,
-                trace=trace,
-            )
+                return Outcome(
+                    verdict="refuted",
+                    strength="sampled" if "simulate" in cell.config else "bounded",
+                    summary=f"{checker} found a violation of {violated} after {len(trace.steps) - 1} steps.",
+                    stats=stats,
+                    trace=trace,
+                )
         if SUCCESS in bodies and stats.get("distinct") == 0:
             return Outcome(
                 verdict="inconclusive",
@@ -223,11 +251,21 @@ class TlcEngine(Engine):
                 stats=stats,
                 detail="Look at Init, at the constants, and at the constraints.",
             )
-        if SUCCESS in bodies and result.steps[-1].exit == 0 and "simulate" not in cell.config:
+        if (
+            sum(code == SUCCESS for code, _ in messages) == 1
+            and sum(code == STATS for code, _ in messages) == 1
+            and all(level not in ("1", "2") for _, level, _ in parsed)
+            and exit_code == 0
+            and not failures
+            and "simulate" not in cell.config
+            and totals
+            and int(totals[3]) == 0
+            and 0 < stats["distinct"] <= stats["states"]
+        ):
             return Outcome(
                 verdict="holds",
                 strength="bounded",
-                summary=f"{checker} explored all {stats.get('distinct', '?')} states in the bounds.",
+                summary=f"{checker} explored all {stats['distinct']} states in the bounds.",
                 stats=stats,
             )
         # SANY writes parse errors between the messages, so remove the markers and keep all text.

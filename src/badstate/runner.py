@@ -1,22 +1,24 @@
 """Run checks on hosts and write attempts. This is the only writer of attempts."""
 
 import json
+import secrets
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from .blobs import BlobStore
 from .canon import sha256
-from .controller import Busy, Controller
+from .controller import BUSY_S, Busy, Controller
 from .engines import ENGINES, Cell, Context
-from .hosts import Host, TransportError, Worker, WorkerError, load_hosts
+from .hosts import Host, TransportError, Worker, WorkerError, run_hosts
 from .ledger import Ledger, SystemDir
 from .paths import state_dir
 from .protocol import JobSpec, Result
-from .queue import Queue
+from .queue import MAX_ATTEMPTS, Queue
 from .records import Attempt, Claim
 from .status import cell_status
 
@@ -101,7 +103,8 @@ def run(
     """Run what has no result yet. Without `record`, the ledger stays as it is."""
     blobs = BlobStore()
     work, reused, refused = plan(ledger, blobs, targets, confirm, force, only, backend)
-    run_id = time.strftime(("run" if record else TRIAL) + "-%Y%m%d-%H%M%S")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    run_id = f"{'run' if record else TRIAL}-{stamp}-{secrets.token_hex(5)}"
     queue = Queue(queue_path)
     queue.note_code(run_id, code_digests())
     if record and not force and adopt(queue, work):
@@ -110,6 +113,9 @@ def run(
     by_job: dict[str, list[Work]] = {}
     for item in work:
         by_job.setdefault(item.spec.job_id, []).append(item)
+    if by_job:
+        local_only = any(system.system.source.type == "folder" for system, _ in targets)
+        chosen = run_hosts(hosts, local_only=local_only)
     for job_id, items in by_job.items():
         first = items[0]
         label = f"{first.context.system.slug}/{first.claim.id} {first.cell.check.id} "
@@ -139,15 +145,19 @@ def run(
             on_progress(_counts)
 
     if by_job:
-        chosen = hosts or load_hosts()
         specs = [items[0].spec for items in by_job.values()]
         missing = prepare(chosen, specs, blobs, log)
-        controller = Controller(chosen, queue, blobs, log)
         try:
-            counts = when_free(lambda: controller.run(run_id, collect), log)
+            counts = run_queue(run_id, chosen, queue, blobs, log, collect)
         finally:
             collect()
             save_events(queue, run_id)
+        # The queue has one row per job. Another run can claim it while this one waits.
+        moved = len(by_job) - counts["jobs"]
+        if moved > 0:
+            log("Another run took over queued work. Run the check again.")
+            counts["jobs"] += moved
+            counts["open"] += moved
     if by_job and counts["open"]:
         for line in unfinished(queue, run_id, by_job, missing):
             log(line)
@@ -216,6 +226,63 @@ def when_free(work: Callable[[], Any], log: Callable[[str], None]) -> Any:
             time.sleep(2)
 
 
+def waiting_for_cpus(controller: Controller, run_id: str) -> bool:
+    """Can lower load on ready hosts complete any of the remaining jobs?"""
+    workers = {}
+    for alias, facts in controller.facts.items():
+        host = controller.hosts[alias]
+        worker = Worker(host, controller.blobs)
+        worker.facts = facts
+        free = controller._slots(host, facts, 0)
+        peak = controller._slots(host, {**facts, "load1": 0}, 0)
+        workers[alias] = worker, free, peak
+    queue = controller.queue
+    rows = queue.db.execute(
+        "SELECT job_id, spec, confirm, skip FROM jobs WHERE run_id = ?", (run_id,)
+    )
+    for row in rows:
+        recorded, active, failures = queue._counts(row["job_id"], run_id)
+        need = row["confirm"] - len(recorded)
+        if need <= 0 or active or failures >= MAX_ATTEMPTS:
+            continue
+        spec = JobSpec(**json.loads(row["spec"]))
+        slots = spec.limits.cpus
+        ready = []
+        for alias in workers.keys() - recorded - set(json.loads(row["skip"])):
+            worker, free, peak = workers[alias]
+            if peak >= slots and worker.supports(spec) and not worker.missing_tools(spec.tools):
+                ready.append(free)
+        # The controller waits for zero slots, but treats any positive number as idle.
+        if len(ready) >= need and any(0 < free < slots for free in ready):
+            return True
+    return False
+
+
+def run_queue(
+    run_id: str,
+    hosts: dict[str, Host],
+    queue: Queue,
+    blobs: BlobStore,
+    log: Callable[[str], None],
+    collect: Callable[[dict[str, int]], None] | None = None,
+) -> dict[str, int]:
+    """Retry temporary CPU shortages without enqueueing the work again."""
+    deadline = None
+    while True:
+        controller = Controller(hosts, queue, blobs, log)
+        with controller.lock_file:
+            counts = when_free(partial(controller.run, run_id, collect), log)
+        if not counts["open"] or not waiting_for_cpus(controller, run_id):
+            return counts
+        if deadline is None:
+            deadline = time.monotonic() + BUSY_S
+            log(f"Waiting up to {BUSY_S} seconds for more free CPUs.")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return counts
+        time.sleep(min(10, left))
+
+
 def code_digests() -> dict[str, str]:
     """The code that writes event logs. A log says nothing about another version."""
     base = Path(__file__).parent
@@ -233,7 +300,9 @@ def resume(
     """Finish a run whose controller stopped, and write its results."""
     blobs, queue = BlobStore(), Queue(queue_path)
     queue.note_code(run_id, code_digests())
-    counts = Controller(hosts or load_hosts(), queue, blobs, log).run(run_id)
+    # The ledger can have changed since these inputs were queued.
+    chosen = run_hosts(hosts, local_only=True)
+    counts = run_queue(run_id, chosen, queue, blobs, log)
     save_events(queue, run_id)
     targets = [
         (system, claim) for system in ledger.systems.values() for claim in system.claims.values()
