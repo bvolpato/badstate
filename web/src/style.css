@@ -47,6 +47,10 @@ section { margin-top: 8px; }
 .crumbs { margin: 18px 0 -18px; }
 .empty { padding: 64px 32px; color: var(--ink-2); }
 .meta { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; color: var(--ink-2); font-size: 16px; }
+.copy-markdown button { padding: 5px 12px; color: var(--link); }
+.copy-markdown [role="status"]:not(:empty) { margin-left: 8px; }
+.copy-manual { flex-basis: 100%; min-width: 0; }
+.copy-manual textarea { display: block; margin: 6px 0; resize: vertical; font: 16px/1.4 "CMU Typewriter Text", ui-monospace, monospace; }
 blockquote { margin: 26px 0; font: 500 clamp(22px, 2.2vw, 28px)/1.38 var(--display); max-width: 940px; }
 .why, .bounds, .review, .explained p, .explained li { max-width: 900px; }
 .bounds, .review { font-size: 16.5px; }

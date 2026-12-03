@@ -25,6 +25,10 @@ function App() {
   const own = index.live || Boolean(HELD);
   const system = index.systems.find((item) => item.slug === a);
   const releases = index.wins.filter((win) => win.state === "published" && win.claims.includes(`${a}/${b}`));
+  const context = {
+    releases, published: releases.some((win) => !!win.page), question: system?.question,
+    url: !HELD && /^https?:$/.test(location.protocol) ? location.origin + location.pathname + location.hash : "",
+  };
   return (
     <>
       <header>
@@ -42,8 +46,8 @@ function App() {
       </header>
       <main>
         {(page === "r" || page === "c") && releases.map((win) => <ScopeCorrection key={win.id} win={win} />)}
-        {page === "r" ? <ReportPage reference={`${a}/${b}`} system={system} reload={reload} published={releases.some((win) => !!win.page)} />
-          : page === "c" ? <ClaimPage reference={`${a}/${b}`} notes={index.notes} live={index.live} refresh={refresh} reload={reload} />
+        {page === "r" ? <ReportPage reference={`${a}/${b}`} context={context} reload={reload} />
+          : page === "c" ? <ClaimPage key={`${a}/${b}`} reference={`${a}/${b}`} context={context} notes={index.notes} live={index.live} refresh={refresh} reload={reload} />
           : page === "s" && system ? <SystemPage system={system} />
           : page === "lab" && system ? <LabPage lab={system.labs[Number(b) || 0]} />
           : page === "fleet" ? <FleetPage index={index} />

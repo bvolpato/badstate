@@ -26,4 +26,4 @@ jobs:
           node-version: 22
       - run: pnpm -C web install --frozen-lockfile
       - run: pnpm -C web build
-      - run: node --experimental-strip-types --test web/tests/evidence.test.mjs
+      - run: node --experimental-strip-types --test web/tests/*.test.mjs

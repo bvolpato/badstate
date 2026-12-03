@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
+import { CopyMarkdown } from "./copy";
 import { show, sourceLink, useClaim } from "./data";
-import { ASSESSMENTS, assessmentOf, gapsOf, headlineOf, scopeOf, subjectOf } from "./evidence";
+import { ASSESSMENTS, assessmentOf, firstScene, gapsOf, headlineOf, replayCommands, scenesOf, scopeOf, subjectOf, type Scene } from "./evidence";
 import { Diff, Exhibits, SourceLines } from "./exhibits";
 import { Graph } from "./graph";
+import { claimMarkdown, type ClaimContext } from "./markdown";
 import { Badge, Prose, look } from "./parts";
 import { StateChart, chartOfGraph, chartOfTrace } from "./statechart";
 import { Storyline, useFollow } from "./storyline";
-import type { Cell, Check, ClaimDetail, ClaimSummary, Severity, System } from "./types";
+import type { Cell, Check, ClaimDetail, ClaimSummary, Severity } from "./types";
 
 const METER: Record<Exclude<Severity, "">, { filled: number; label: string; tone: string }> = {
   critical: { filled: 4, label: "critical", tone: "critical" }, high: { filled: 3, label: "high", tone: "critical" },
@@ -49,35 +51,25 @@ export function AssessmentNote({ claim }: { claim: ClaimSummary }) {
   );
 }
 
-interface Scene { key: string; check: Check; cell: Cell }
-
 const big = (value: number) => value.toLocaleString("en-US");
 const runName = (cell: Cell) => `${cell.role === "control" ? "Control" : cell.role === "main" ? "Main run" : "Obligation"} · ${cell.title || cell.variant}`;
 
-export function ReportPage({ reference, system, reload, published }: {
-  reference: string; system?: System; reload: number; published: boolean;
+export function ReportPage({ reference, context, reload }: {
+  reference: string; context: ClaimContext; reload: number;
 }) {
   const { data: claim, error } = useClaim(reference, reload);
   if (error) return <p className="empty" role="alert">This claim could not load. {error}</p>;
   if (!claim) return <p className="empty">Loading…</p>;
-  return <Report key={reference} claim={claim} system={system} published={published} />;
+  return <Report key={reference} claim={claim} context={context} />;
 }
 
-function Report({ claim, system, published }: { claim: ClaimDetail; system?: System; published: boolean }) {
+function Report({ claim, context }: { claim: ClaimDetail; context: ClaimContext }) {
+  const { published, question } = context;
   const told = claim.explanation;
-  const scenes = useMemo(() => claim.checks.flatMap((check) => check.cells.map((cell) => (
-    { key: `${check.id}/${cell.variant}`, check, cell }
-  ))), [claim]);
-  const first = (items: Scene[]) => {
-    const mains = items.filter(({ cell }) => cell.role === "main");
-    return items.find(({ cell }) => cell.verdict === "conflict")
-      ?? mains.find(({ check, cell }) => check.subject === "code" && cell.verdict === "refuted")
-      ?? mains.find(({ cell }) => cell.verdict === "refuted")
-      ?? mains.find(({ check }) => check.subject === "code") ?? mains[0] ?? items[0];
-  };
+  const scenes = useMemo(() => scenesOf(claim.checks), [claim]);
   const [sceneKey, setSceneKey] = useState("");
   const [step, setStep] = useState(1);
-  const scene = scenes.find((item) => item.key === sceneKey) ?? first(scenes);
+  const scene = scenes.find((item) => item.key === sceneKey) ?? firstScene(scenes);
   const choose = (key: string, n = 1, scroll = false) => {
     setSceneKey(key);
     setStep(n);
@@ -87,16 +79,18 @@ function Report({ claim, system, published }: { claim: ClaimDetail; system?: Sys
   const trace = scene?.cell.outcome?.trace;
   const box = useFollow(step, scene?.key);
   const revision = claim.system.source.commit;
+  const commands = replayCommands(claim.ref, published);
 
   return (
     <article className="report">
       <p className="crumbs"><a href="#/board">all evidence</a> / <a href={`#/s/${claim.system.slug}`}>{claim.system.title}</a></p>
-      <p className="meta kicker">
+      <div className="meta kicker">
         <Badge verdict={claim.verdict} /><Draft claim={claim} /><span>{claim.id}</span>
         {published && <span>Published result</span>}
         {revision && <span title={revision}>Source pin <code>{revision.slice(0, 12)}</code></span>}
         <a href={`#/c/${claim.ref}`}>Files and attempts</a>
-      </p>
+        <CopyMarkdown key={scene?.key} getMarkdown={() => claimMarkdown(claim, scene, context, step)} />
+      </div>
       <h1>{headlineOf(claim)}</h1>
       <div className="promise-line">
         <span>Claim · {claim.origin}</span>
@@ -109,7 +103,7 @@ function Report({ claim, system, published }: { claim: ClaimDetail; system?: Sys
         <p className="measure">Each verdict applies to the subject and assumptions of that check. A model proof does not extend to an implementation. A counterexample shows one way the stated claim can fail.</p>
         <div className="scope-grid">{claim.checks.map((check) => {
           const runs = scenes.filter((item) => item.check === check);
-          const main = first(runs);
+          const main = firstScene(runs);
           const controls = runs.filter(({ cell }) => cell.role === "control");
           const review = check.review_stale ? "stale" : check.review?.verdict ?? "missing";
           const cases = claim.evidence.find((item) => item.check === check.id)?.cases;
@@ -208,11 +202,9 @@ function Report({ claim, system, published }: { claim: ClaimDetail; system?: Sys
         {claim.system.source.type === "folder" && <p>Folder sources use local hosts by default. Only add <code>--hosts</code> if you trust each named host with the source. For a single local replay, use <code>--confirm 1</code>.</p>}
         {published ? <p>Use a trusted copy of the results repository. Verify its records first. The trial leaves those records unchanged. See <code>rerun/</code> for standalone scripts.</p>
           : <p>The first command verifies saved worker output locally. The second runs the checks again and records new attempts. To leave the ledger unchanged, add <code>--try</code>.</p>}
-        {/^[\w.-]+\/[\w.-]+$/.test(claim.ref) && !claim.ref.startsWith("-") && <pre className="code"><code>{published
-          ? `badstate verify .\nbadstate check ${claim.ref} --force --confirm 2 --try`
-          : `badstate recheck ${claim.ref}\nbadstate check ${claim.ref} --force --confirm 2\nbadstate status ${claim.ref} --strict`}</code></pre>}
+        {commands && <pre className="code"><code>{commands}</code></pre>}
         <p><a href={`#/c/${claim.ref}`}>Inspect files, attempts and statement reviews</a></p>
-        {system?.question && <p className="faint">Your question · {system.question}</p>}
+        {question && <p className="faint">Your question · {question}</p>}
       </section>
     </article>
   );

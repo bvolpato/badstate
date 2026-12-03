@@ -1,4 +1,4 @@
-import type { ClaimSummary, Evidence } from "./types";
+import type { Cell, Check, ClaimSummary, Evidence, Source } from "./types";
 
 export const ASSESSMENTS = {
   bug: "Likely bug",
@@ -60,4 +60,31 @@ export function scopeOf(item: Pick<Evidence, "strength" | "verdict">): string {
 export function scopesOf(claim: ClaimSummary): string[] {
   return [...new Set(claim.evidence.map((item) =>
     `${subjectOf(item)} · ${scopeOf(item).toLowerCase()}`))];
+}
+
+export interface Scene { key: string; check: Check; cell: Cell }
+
+export const scenesOf = (checks: Check[]): Scene[] => checks.flatMap((check) =>
+  check.cells.map((cell) => ({ key: `${check.id}/${cell.variant}`, check, cell })));
+
+export function firstScene(items: Scene[]): Scene | undefined {
+  const mains = items.filter(({ cell }) => cell.role === "main");
+  return items.find(({ cell }) => cell.verdict === "conflict")
+    ?? mains.find(({ check, cell }) => check.subject === "code" && cell.verdict === "refuted")
+    ?? mains.find(({ cell }) => cell.verdict === "refuted")
+    ?? mains.find(({ check }) => check.subject === "code") ?? mains[0] ?? items[0];
+}
+
+export function sourceLink(source: Source, file: string, lines: string): string | null {
+  if (source.type !== "git") return null;
+  const [first, last] = lines.split("-");
+  const anchor = first ? `#L${first}${last ? `-L${last}` : ""}` : "";
+  return `${source.repo}/blob/${source.commit}/${file}${anchor}`;
+}
+
+export function replayCommands(ref: string, published: boolean): string {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(ref) || ref.startsWith("-")) return "";
+  const replay = `badstate check ${ref} --force --confirm 2`;
+  return published ? `badstate verify .\n${replay} --try`
+    : `badstate recheck ${ref}\n${replay}\nbadstate status ${ref} --strict`;
 }

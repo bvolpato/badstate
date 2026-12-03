@@ -61,6 +61,8 @@ badstate report --out page.html           # Write a private report that works of
 
 On the evidence board, filter by project, contract assessment or draft status. Select a main run or control to see its inputs, outcome and available trace. The page distinguishes a code sample, an exhaustive search within bounds and a proof about a formal statement. Charts can combine states to make a trace easier to follow.
 
+Use **Copy as Markdown** on a claim page to copy the claim, all check summaries and the evidence for the selected run. The browser includes available source excerpts and replay commands. Review the text before sharing it with an LLM. A private ledger can contain unpublished findings.
+
 Discovery uses source patterns and the questions that an agent proposes. It can miss bugs. A counterexample disproves one claim. A reader checks whether the behavior violates a real contract and whether callers can reach it. [The discovery guide](docs/DRIVE.md) explains how to extend a search and what leaves your machine.
 
 ## How it works

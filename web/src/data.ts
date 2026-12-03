@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { ClaimDetail, Index, Source } from "./types";
+import type { ClaimDetail, Index } from "./types";
+export { sourceLink } from "./evidence";
 
 // A report is one file, and it has its data inside.
 export const HELD = typeof window === "undefined" ? undefined
@@ -57,13 +58,6 @@ export function useRoute(): string[] {
     return () => window.removeEventListener("hashchange", update);
   }, []);
   return route;
-}
-
-export function sourceLink(source: Source, file: string, lines: string): string | null {
-  if (source.type !== "git") return null;
-  const [first, last] = lines.split("-");
-  const anchor = first ? `#L${first}${last ? `-L${last}` : ""}` : "";
-  return `${source.repo}/blob/${source.commit}/${file}${anchor}`;
 }
 
 export const seconds = (ms: number) =>

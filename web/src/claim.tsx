@@ -1,27 +1,34 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { CopyMarkdown } from "./copy";
 import { seconds, show, sourceLink, steer, useClaim, when } from "./data";
-import { scopeOf, subjectOf } from "./evidence";
+import { firstScene, scenesOf, scopeOf, subjectOf } from "./evidence";
 import { Graph } from "./graph";
+import { claimMarkdown, type ClaimContext } from "./markdown";
 import { Badge, Files, Mark, Prose, look } from "./parts";
 import { AssessmentNote, Draft } from "./report";
 import { TracePlayer } from "./trace";
 import type { Cell, Check, ClaimDetail, Note, Sentence } from "./types";
 
-export function ClaimPage({ reference, notes, live, refresh, reload }: {
-  reference: string; notes: Note[]; live: boolean; refresh: () => void; reload: number;
+export function ClaimPage({ reference, notes, live, refresh, reload, context }: {
+  reference: string; notes: Note[]; live: boolean; refresh: () => void; reload: number; context: ClaimContext;
 }) {
   const { data: claim, error } = useClaim(reference, reload);
   const [steps, setSteps] = useState<Record<string, number>>({});
   const [cells, setCells] = useState<Record<string, string>>({});
+  const scenes = useMemo(() => scenesOf(claim?.checks ?? []), [claim]);
+  const [selected, setSelected] = useState("");
+  const scene = scenes.find((item) => item.key === selected) ?? firstScene(scenes);
   const jump = useCallback((ref: string) => {
     const [kind, rest = ""] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
-    if (kind === "step" || kind === "cell") {
+    if (kind === "step" || kind === "cell" || kind === "obligation") {
       const [where, number] = rest.split("#");
-      const check = where.split("/")[0], variant = where.slice(check.length + 1);
+      const check = where.split("/")[0];
+      const variant = (kind === "obligation" ? "obligation:" : "") + where.slice(check.length + 1);
+      setSelected(`${check}/${variant}`);
       setCells((all) => ({ ...all, [check]: variant }));
       if (number) setSteps((all) => ({ ...all, [`${check}/${variant}`]: Number(number) }));
       document.getElementById(`check-${check}`)?.scrollIntoView({ behavior: "smooth" });
-    } else if (kind === "check" || kind === "obligation") {
+    } else if (kind === "check") {
       document.getElementById(`check-${rest.split("/")[0]}`)?.scrollIntoView({ behavior: "smooth" });
     } else if (kind === "claim") {
       window.location.hash = `#/c/${rest.includes("/") ? rest : `${reference.split("/")[0]}/${rest}`}`;
@@ -34,11 +41,12 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
     <article>
       <p className="crumbs"><a href="#/">systems</a> / <a href={`#/s/${claim.system.slug}`}>{claim.system.title}</a></p>
       <h1>{claim.title}</h1>
-      <p className="meta">
+      <div className="meta">
         <Badge verdict={claim.verdict} />
         <Draft claim={claim} />
         <span>{claim.id}</span><span>{claim.kind}</span><span>Origin · {claim.origin}</span><a href={`#/r/${claim.ref}`}>Explore the evidence</a>
-      </p>
+        <CopyMarkdown key={scene?.key} getMarkdown={() => claimMarkdown(claim, scene, context, scene && steps[scene.key])} />
+      </div>
       <blockquote><Prose text={claim.statement} /></blockquote>
       <AssessmentNote claim={claim} />
       <p className="why"><Prose text={claim.why} /></p>
@@ -57,8 +65,14 @@ export function ClaimPage({ reference, notes, live, refresh, reload }: {
       <Explained claim={claim} jump={jump} />
       {claim.checks.map((check) => (
         <CheckSection key={check.id} check={check} chosen={cells[check.id]}
-          onChoose={(variant) => setCells((all) => ({ ...all, [check.id]: variant }))}
-          steps={steps} onStep={(key, step) => setSteps((all) => ({ ...all, [key]: step }))} />
+          onChoose={(variant) => {
+            setSelected(`${check.id}/${variant}`);
+            setCells((all) => ({ ...all, [check.id]: variant }));
+          }}
+          steps={steps} onStep={(key, step) => {
+            setSelected(key);
+            setSteps((all) => ({ ...all, [key]: step }));
+          }} />
       ))}
       {live && <Steering reference={reference} notes={notes.filter((note) => note.ref === reference)} live={live} refresh={refresh} />}
     </article>
@@ -106,9 +120,7 @@ function CheckSection({ check, chosen, onChoose, steps, onStep }: {
 }) {
   const [file, setFile] = useState("");
   const isLean = check.engine === "lean";
-  const mains = check.cells.filter((cell) => cell.role === "main");
-  const first = mains.find((cell) => cell.verdict === "refuted") ?? mains[0];
-  const cell = check.cells.find((item) => item.variant === chosen) ?? first ?? check.cells[0];
+  const cell = check.cells.find((item) => item.variant === chosen) ?? firstScene(scenesOf([check]))?.cell;
   const trace = cell?.outcome?.trace;
   const key = `${check.id}/${cell?.variant}`;
   const many = check.cells.length > 14;
@@ -128,7 +140,7 @@ function CheckSection({ check, chosen, onChoose, steps, onStep }: {
         <p className="bounds"><b>Assumes.</b> {check.assumptions.join(" ")}</p>
       )}
       <ReviewLine check={check} />
-      {isLean && <ProofTree check={check} onFile={setFile} file={file} />}
+      {isLean && <ProofTree check={check} variant={cell?.variant} onChoose={onChoose} onFile={setFile} file={file} />}
       {!isLean && !many && <CellTable cells={check.cells} chosen={cell?.variant} onChoose={onChoose} />}
       {many && <details><summary>Select a run ({check.cells.length} variants)</summary>
         <CellTable cells={check.cells} chosen={cell?.variant} onChoose={onChoose} /></details>}
@@ -182,7 +194,9 @@ function CellTable({ cells, chosen, onChoose }: { cells: Cell[]; chosen?: string
   );
 }
 
-function ProofTree({ check, file, onFile }: { check: Check; file: string; onFile: (path: string) => void }) {
+function ProofTree({ check, variant, onChoose, file, onFile }: {
+  check: Check; variant?: string; onChoose: (variant: string) => void; file: string; onFile: (path: string) => void;
+}) {
   const result = (id: string) => check.cells.find((cell) => cell.variant === `obligation:${id}`);
   const main = check.obligations.filter((item) => !item.control);
   const controls = check.obligations.filter((item) => item.control);
@@ -190,10 +204,14 @@ function ProofTree({ check, file, onFile }: { check: Check; file: string; onFile
   const assembly = check.cells.find((cell) => cell.variant === "assembly");
   const axioms = (assembly?.outcome?.stats.axioms as string[] | undefined) ?? [];
   const open = check.files.find((item) => item.path === file);
+  const choose = (id: string) => {
+    onChoose(`obligation:${id}`);
+    onFile(check.obligations.find((item) => item.id === id)!.file);
+  };
   return (
     <>
-      <Graph selected={check.obligations.find((item) => item.file === file)?.id}
-        onSelect={(id) => onFile(check.obligations.find((item) => item.id === id)!.file)}
+      <Graph selected={check.obligations.find((item) => `obligation:${item.id}` === variant)?.id}
+        onSelect={choose}
         nodes={main.map((item) => ({
           id: item.id, title: item.id, tone: tone(item.id), icon: tone(item.id) === "good" ? "✓" : "○",
           note: result(item.id)?.hosts.length ? `checked on ${result(item.id)!.hosts.join(", ")}` : "open",
@@ -205,7 +223,7 @@ function ProofTree({ check, file, onFile }: { check: Check; file: string; onFile
       </p>
       {controls.length > 0 && (
         <p className="bounds"><b>Controls.</b> {controls.map((item) => (
-          <button key={item.id} className="ref" onClick={() => onFile(item.file)}>
+          <button key={item.id} className="ref" aria-pressed={variant === `obligation:${item.id}`} onClick={() => choose(item.id)}>
             <Mark verdict={result(item.id)?.verdict ?? "not-run"} /> {item.id}
           </button>
         ))} <span className="faint">Each control should refute a deliberately false statement.</span></p>
